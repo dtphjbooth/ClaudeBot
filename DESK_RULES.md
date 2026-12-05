@@ -13,3 +13,4 @@ The AI analyst reads this before every decision. It shapes judgment only: every 
 - CALIBRATION: a confidence of 0.8 should be right about 80% of the time.
 - TWO SETUPS: (1) TREND: a breakout or momentum move starting upward. (2) DIP: a coin that has fallen sharply, is oversold, and whose latest candle turned up. For a DIP, judge whether the selling is exhausting and a bounce is likely, or whether it's a crash still in progress. A DIP with the whole market in free fall, or still accelerating downward, is a hold.
 - The question you were asked says which setup triggered ("DIP:" means a dip setup).
+- DISCOVERED COINS: when token_facts are present, the coin is new and unvetted. Most new coins fail. Weigh thin holder spread, very young pools, one-sided trading, sudden vertical pumps and high round-trip cost heavily. A lower confidence is better than a confident buy into a pump-and-dump.

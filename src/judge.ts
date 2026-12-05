@@ -14,6 +14,7 @@ export interface Verdict {
   action: "buy" | "sell" | "hold";
   action_confidence: number; // 0-1
   data_problem: number; // probability 0-1 that the snapshot is stale, missing or inconsistent
+  rug_risk?: number; // discovered coins only: probability 0-1 that this is a scam / about to collapse
   reasons: Record<string, string>; // one line per question, for the journal only
 }
 
@@ -58,6 +59,14 @@ const QUESTIONS: Question[] = [
     schema: { answer: prob, reason },
   },
 ];
+
+// Asked only about discovered coins, alongside the usual six
+const RUG_QUESTION: Question = {
+  key: "rug_risk",
+  prompt:
+    "This is a newly discovered coin. Using the token facts (liquidity, pool age, holders, taxes, trader counts, round-trip cost) and the price action, what is the probability that it is a scam, a pump-and-dump, or likely to collapse within hours?",
+  schema: { answer: prob, reason },
+};
 
 export class Judge {
   private client: Anthropic;
@@ -112,22 +121,24 @@ export class Judge {
     return { input, model: res.model };
   }
 
-  async ask(snap: Snapshot, holding: boolean, triggerReason: string): Promise<JudgeResult> {
+  async ask(snap: Snapshot, holding: boolean, triggerReason: string, tokenFacts?: Record<string, unknown>): Promise<JudgeResult> {
     // Lean state: only the fields the questions read
     const state = JSON.stringify({
       position_status: holding ? "holding a long position" : "flat (in stablecoins)",
       why_you_were_asked: triggerReason,
       snapshot: snap,
+      ...(tokenFacts ? { token_facts: tokenFacts, note: "Newly discovered coin, not on the main list. Treat with extra suspicion." } : {}),
     });
+    const battery = tokenFacts ? [...QUESTIONS, RUG_QUESTION] : QUESTIONS;
 
-    const results = await Promise.allSettled(QUESTIONS.map((q) => this.askOne(q, state)));
+    const results = await Promise.allSettled(battery.map((q) => this.askOne(q, state)));
     const failed = results.find((r) => r.status === "rejected") as PromiseRejectedResult | undefined;
     if (failed) {
       const err = failed.reason as Error;
       return { ok: false, error: err.message, malformed: err instanceof MalformedError || isBadRequest(err) };
     }
     const answers = Object.fromEntries(
-      QUESTIONS.map((q, i) => [q.key, (results[i] as PromiseFulfilledResult<{ input: Record<string, unknown>; model: string }>).value]),
+      battery.map((q, i) => [q.key, (results[i] as PromiseFulfilledResult<{ input: Record<string, unknown>; model: string }>).value]),
     );
     const models = new Set(Object.values(answers).map((a) => a.model));
     if (models.size !== 1) return { ok: false, error: `mixed model versions answered: ${[...models].join(", ")}`, malformed: false };
@@ -141,7 +152,8 @@ export class Judge {
       action: a("action").answer as Verdict["action"],
       action_confidence: a("action").confidence as number,
       data_problem: a("data_problem").answer as number,
-      reasons: Object.fromEntries(QUESTIONS.map((q) => [q.key, String(a(q.key).reason ?? "")])),
+      reasons: Object.fromEntries(battery.map((q) => [q.key, String(a(q.key).reason ?? "")])),
+      ...(tokenFacts ? { rug_risk: a("rug_risk").answer as number } : {}),
     };
 
     // Validate every field. A malformed answer is treated as no answer.
@@ -150,7 +162,8 @@ export class Judge {
       ["trending_up", "trending_down", "ranging", "chaotic", "other"].includes(v.regime) &&
       ["buy", "sell", "hold"].includes(v.action) &&
       [0, 1, 2, 3].includes(v.setup_score) &&
-      [v.buying_pressure_building, v.trend_exhausted, v.action_confidence, v.data_problem].every(isProb);
+      [v.buying_pressure_building, v.trend_exhausted, v.action_confidence, v.data_problem].every(isProb) &&
+      (!tokenFacts || isProb(v.rug_risk));
     if (!valid) return { ok: false, error: `malformed answer: ${JSON.stringify(v)}`, malformed: true };
 
     return { ok: true, verdict: v, model: [...models][0] };

@@ -6,6 +6,10 @@ import path from "node:path";
 export interface Position {
   asset: string; // ETH, BTC, SOL...
   setup?: "trend" | "dip" | "test"; // which signal opened it (dip positions skip trend-based soft exits)
+  assetInfo?: import("./config.js").Asset; // full coin details (needed to sell a discovered coin after a restart)
+  takeProfitPct?: number; // exit levels fixed at entry (discovered coins use wider ones)
+  stopLossPct?: number;
+  trailingStopPct?: number;
   entryPrice: number;
   peakPrice: number;
   baseAmount: number; // how many coins we hold from this position
@@ -25,6 +29,7 @@ export interface BotState {
   paused: boolean; // set from Telegram /stop and /resume
   paper: { quoteBalance: number; holdings: Record<string, number> } | null;
   pinnedModel: string | null; // the exact model version the thresholds were tuned on
+  bench: Record<string, { until: number; reason: string }>; // rejected discovered coins (until -1 = forever)
 }
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -55,10 +60,12 @@ export class Store {
       paused: false,
       paper: isPaper ? { quoteBalance: paperStartUsd, holdings: {} } : null,
       pinnedModel: null,
+      bench: {},
     };
     this.state = fs.existsSync(this.file) ? { ...fresh, ...JSON.parse(fs.readFileSync(this.file, "utf8")) } : fresh;
     if (isPaper && (!this.state.paper || !this.state.paper.holdings)) this.state.paper = fresh.paper;
     if (typeof this.state.lastAiCallAt !== "object") this.state.lastAiCallAt = {};
+    if (!this.state.bench) this.state.bench = {};
     if (this.state.position && !this.state.position.asset) this.state.position = null; // pre-multi-coin state
     this.rollDay();
   }

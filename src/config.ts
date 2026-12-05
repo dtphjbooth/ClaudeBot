@@ -35,7 +35,8 @@ export interface TokenInfo {
 // A tradable asset: the on-chain token plus the market-data symbol used for its candles
 export interface Asset extends TokenInfo {
   name: string; // what you call it: ETH, BTC, SOL...
-  feedSymbol: string; // Binance market-data symbol, e.g. SOLUSDT
+  feedSymbol: string; // Binance market-data symbol (e.g. SOLUSDT), or "gt:<pool>" for a discovered coin
+  discovered?: boolean; // found by the discovery scan rather than on the fixed list
 }
 
 export interface ChainConfig {
@@ -102,7 +103,7 @@ export const CHAINS: Record<ChainName, ChainConfig> = {
 
 export type TradingMode = "paper" | "live";
 export type ApprovalMode = "telegram" | "off";
-export type TokenMode = "whitelist" | "open";
+export type TokenMode = "whitelist" | "discover";
 
 export function loadConfig() {
   const chainName = str("CHAIN", "bnb") as ChainName;
@@ -119,12 +120,11 @@ export function loadConfig() {
   const approvalMode = str("APPROVAL_MODE", "telegram") as ApprovalMode;
   if (approvalMode !== "telegram" && approvalMode !== "off") throw new Error(`APPROVAL_MODE must be "telegram" or "off"`);
 
-  const tokenMode = str("TOKEN_MODE", "whitelist") as TokenMode;
-  if (tokenMode === "open") {
-    throw new Error(
-      `TOKEN_MODE=open is planned for Phase 2 (needs the token safety funnel: liquidity, honeypot and tax checks). Use "whitelist" for now.`,
-    );
-  }
+  // Discovery is on by default in paper mode and off by default in live mode. Setting TOKEN_MODE overrides either.
+  let tokenMode = str("TOKEN_MODE", mode === "paper" ? "discover" : "whitelist") as string;
+  if (tokenMode === "open") tokenMode = "discover";
+  if (tokenMode !== "whitelist" && tokenMode !== "discover") throw new Error(`TOKEN_MODE must be "whitelist" or "discover"`);
+  if (tokenMode === "discover" && chain.name !== "bnb") throw new Error(`TOKEN_MODE=discover currently supports CHAIN=bnb only`);
 
   // Which coins to trade: comma-separated names from the chain's asset list
   const wanted = str("ASSETS", Object.keys(chain.assets).join(","))
@@ -143,7 +143,7 @@ export function loadConfig() {
     rpcUrl: str("RPC_URL", chain.defaultRpc),
     mode,
     approvalMode,
-    tokenMode,
+    tokenMode: tokenMode as TokenMode,
     killSwitch: bool("KILL_SWITCH", false),
 
     privateKey: mode === "live" ? (str("BOT_PRIVATE_KEY") as `0x${string}`) : undefined,
@@ -201,6 +201,26 @@ export function loadConfig() {
     dipBuys: bool("DIP_BUYS", true),
     dipRsiMax: num("DIP_RSI_MAX", 30), // RSI at or below this counts as oversold
     dipMinDropPct: num("DIP_MIN_DROP_PCT", 1.0), // and the coin must have fallen at least this % over 15 bars
+
+    // Coin discovery (TOKEN_MODE=discover): separate, smaller limits for coins nobody has vetted
+    discoveryIntervalMin: num("DISCOVERY_INTERVAL_MIN", 5),
+    discoveryMaxTradeUsd: num("DISCOVERY_MAX_TRADE_USD", 15),
+    discoveryTakeProfitPct: num("DISCOVERY_TAKE_PROFIT_PCT", 8),
+    discoveryStopLossPct: num("DISCOVERY_STOP_LOSS_PCT", 4),
+    discoveryTrailingStopPct: num("DISCOVERY_TRAILING_STOP_PCT", 3),
+    discoveryMinLiquidityUsd: num("DISCOVERY_MIN_LIQUIDITY_USD", 50_000),
+    discoveryMinPoolAgeHours: num("DISCOVERY_MIN_POOL_AGE_HOURS", 3),
+    discoveryMaxPoolAgeDays: num("DISCOVERY_MAX_POOL_AGE_DAYS", 30),
+    discoveryMinVolume1hUsd: num("DISCOVERY_MIN_VOLUME_1H_USD", 20_000),
+    discoveryMinTraders1h: num("DISCOVERY_MIN_TRADERS_1H", 30),
+    discoveryMinHolders: num("DISCOVERY_MIN_HOLDERS", 300),
+    discoveryMaxTaxPct: num("DISCOVERY_MAX_TAX_PCT", 5),
+    discoveryMaxTopHolderPct: num("DISCOVERY_MAX_TOP_HOLDER_PCT", 10),
+    discoveryMaxTop10Pct: num("DISCOVERY_MAX_TOP10_PCT", 40),
+    discoveryMaxRoundTripPct: num("DISCOVERY_MAX_ROUND_TRIP_PCT", 3),
+    discoveryMaxRugRisk: num("DISCOVERY_MAX_RUG_RISK", 0.3),
+    discoveryMaxWatch: num("DISCOVERY_MAX_WATCH", 5),
+    discoveryMaxChecksPerRefresh: num("DISCOVERY_MAX_CHECKS_PER_REFRESH", 4),
 
     // Economics: round-trip fees + gas must be under this fraction of the take-profit target
     maxCostVsTarget: num("MAX_COST_VS_TARGET", 0.5),

@@ -1,0 +1,132 @@
+// Offline test of coin discovery: fake GeckoTerminal / GoPlus / honeypot.is responses and fake on-chain quotes.
+process.env.ANTHROPIC_API_KEY ??= "test";
+process.env.APPROVAL_MODE = "off";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { loadConfig } from "../src/config.js";
+import { Store } from "../src/state.js";
+import { Discovery, parsePools, fillMinutes } from "../src/discovery.js";
+import { checkRisk } from "../src/risk.js";
+import { checkTriggers } from "../src/triggers.js";
+import { decide } from "../src/policy.js";
+
+const cfg = loadConfig();
+assert.equal(cfg.tokenMode, "discover", "paper mode defaults to discovery");
+const WBNB = "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c";
+const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+const addr = (n: number) => "0x" + n.toString(16).padStart(40, "0");
+
+// Pools: 1 good, then one failing each free-cut rule, then ones failing safety checks
+const specs = [
+  { n: 1, sym: "GOOD", age: 10, liq: 120_000, vol: 60_000, buyers: 80, sellers: 60 },
+  { n: 2, sym: "BABY", age: 1, liq: 120_000, vol: 60_000, buyers: 80, sellers: 60 },
+  { n: 3, sym: "THIN", age: 10, liq: 9_000, vol: 60_000, buyers: 80, sellers: 60 },
+  { n: 4, sym: "QUIET", age: 10, liq: 120_000, vol: 500, buyers: 80, sellers: 60 },
+  { n: 5, sym: "TRAP", age: 10, liq: 120_000, vol: 60_000, buyers: 300, sellers: 2 },
+  { n: 6, sym: "HONEY", age: 10, liq: 120_000, vol: 59_000, buyers: 80, sellers: 60 },
+  { n: 7, sym: "TAXED", age: 10, liq: 120_000, vol: 58_000, buyers: 80, sellers: 60 },
+  { n: 8, sym: "WHALE", age: 10, liq: 120_000, vol: 57_000, buyers: 80, sellers: 60 },
+  { n: 9, sym: "MINTY", age: 10, liq: 120_000, vol: 56_000, buyers: 80, sellers: 60 },
+];
+const gtPools = {
+  data: specs.map((p) => ({
+    id: `bsc_pool${p.n}`,
+    attributes: {
+      address: addr(1000 + p.n),
+      base_token_price_usd: "0.5",
+      quote_token_price_usd: "600",
+      reserve_in_usd: String(p.liq),
+      pool_created_at: hoursAgo(p.age),
+      volume_usd: { h1: String(p.vol) },
+      transactions: { h1: { buys: p.buyers * 2, sells: p.sellers * 2, buyers: p.buyers, sellers: p.sellers } },
+      price_change_percentage: { h1: "4.2" },
+    },
+    relationships: { base_token: { data: { id: `bsc_${addr(p.n)}` } }, quote_token: { data: { id: `bsc_${WBNB}` } } },
+  })),
+  included: specs.map((p) => ({ id: `bsc_${addr(p.n)}`, attributes: { symbol: p.sym, name: p.sym, decimals: 18 } })),
+};
+const goplus = (n: number) => {
+  const base: any = {
+    is_open_source: "1", is_proxy: "0", is_mintable: "0", is_honeypot: "0", cannot_sell_all: "0", owner_change_balance: "0",
+    hidden_owner: "0", selfdestruct: "0", transfer_pausable: "0", is_blacklisted: "0", slippage_modifiable: "0",
+    can_take_back_ownership: "0", trading_cooldown: "0", buy_tax: "0.01", sell_tax: "0.01", holder_count: "2400",
+    holders: [{ percent: "0.05", is_contract: "0", is_locked: "0" }, { percent: "0.30", is_contract: "1", is_locked: "0" }],
+  };
+  if (n === 6) base.is_honeypot = "1";
+  if (n === 7) base.sell_tax = "0.12";
+  if (n === 8) base.holders = [{ percent: "0.22", is_contract: "0", is_locked: "0" }];
+  if (n === 9) base.is_mintable = "1";
+  return base;
+};
+(globalThis as any).fetch = async (url: string) => {
+  const json = (b: unknown) => ({ ok: true, status: 200, json: async () => b });
+  if (url.includes("geckoterminal") && (url.includes("new_pools") || url.includes("trending_pools"))) return json(gtPools);
+  if (url.includes("gopluslabs")) {
+    const a = url.split("contract_addresses=")[1].toLowerCase();
+    return json({ code: 1, result: { [a]: goplus(parseInt(a, 16)) } });
+  }
+  if (url.includes("honeypot.is")) return json({ simulationSuccess: true, honeypotResult: { isHoneypot: false }, summary: { risk: "low" } });
+  throw new Error("unexpected url " + url);
+};
+const fakeExec: any = {
+  quote: async (_a: any, side: string, amt: number) =>
+    side === "buy"
+      ? { price: 0.502, amountOut: BigInt(Math.round((amt / 0.502) * 1e6)) * 10n ** 12n, usdValue: amt }
+      : { price: 0.495, usdValue: amt * 0.495 },
+};
+
+const dir = fs.mkdtempSync("/tmp/disc-");
+const store = new Store(dir, 200, true);
+const d = new Discovery({ ...cfg, discoveryMaxChecksPerRefresh: 10 }, fakeExec, store);
+(d as any).gt = async (path: string) => (await (globalThis as any).fetch("https://api.geckoterminal.com" + path)).json(); // skip rate-limit wait
+await d.refresh(600);
+
+const why = (sym: string) => d.rejections.find((r) => r.token.startsWith(sym))?.reason ?? "(not rejected)";
+assert.deepEqual([...d.watch.values()].map((w) => w.asset.symbol), ["GOOD"]);
+console.log("✓ only the clean coin reaches the watchlist:", [...d.watch.values()][0].asset.name);
+for (const [sym, expect] of [["BABY", /too new/], ["THIN", /liquidity/], ["QUIET", /volume/], ["TRAP", /nobody selling/], ["HONEY", /honeypot/], ["TAXED", /tax too high/], ["WHALE", /one wallet/], ["MINTY", /mint/]] as const) {
+  assert.match(why(sym), expect);
+  console.log(`✓ ${sym} rejected: ${why(sym)}`);
+}
+const b = store.state.bench;
+assert.equal(b[addr(6)].until, -1, "honeypot benched forever");
+assert.ok(b[addr(2)].until > Date.now() && b[addr(2)].until < Date.now() + 2 * 3_600_000, "too-new benched ~1h");
+console.log("✓ benched by reason: honeypot forever, too-new for an hour");
+const w = [...d.watch.values()][0];
+assert.equal(w.asset.discovered, true);
+assert.equal(w.asset.feedSymbol, `gt:${addr(1001)}`);
+assert.ok(w.facts.roundTripLossPct! > 0 && w.facts.roundTripLossPct! < 3);
+console.log("✓ facts recorded, round trip loss", w.facts.roundTripLossPct + "%");
+
+// Parsing edge: new coin on the quote side, both sides unknown skipped
+const flipped = parsePools({ data: [{ attributes: { ...gtPools.data[0].attributes, quote_token_price_usd: "0.7" }, relationships: { base_token: { data: { id: `bsc_${WBNB}` } }, quote_token: { data: { id: `bsc_${addr(1)}` } } } },
+  { attributes: gtPools.data[0].attributes, relationships: { base_token: { data: { id: `bsc_${addr(77)}` } }, quote_token: { data: { id: `bsc_${addr(78)}` } } } }], included: gtPools.included }, (a) => a.toLowerCase() === WBNB);
+assert.equal(flipped.length, 1); assert.equal(flipped[0].priceUsd, 0.7);
+console.log("✓ pool parsing handles the new coin on either side and skips pairs of two unknowns");
+
+// Candle gap filling
+const t0 = Math.floor(Date.now() / 60000) * 60 - 600;
+const filled = fillMinutes([[t0 + 300, 1, 1, 1, 1.2, 5], [t0, 1, 1, 1, 1, 3]]);
+assert.equal(filled.length, 6); assert.equal(filled[3].close, 1); assert.equal(filled[3].volume, 0); assert.equal(filled[5].close, 1.2);
+console.log("✓ missing minutes are filled flat with zero volume");
+
+// Policy and risk for discovered coins
+const v: any = { regime: "trending_up", buying_pressure_building: 0.8, setup_score: 2, trend_exhausted: 0.2, action: "buy", action_confidence: 0.7, data_problem: 0.05, reasons: {} };
+const trig = { kind: "entry_candidate" as const, setup: "trend" as const, reason: "breakout" };
+assert.equal(decide(trig, { ...v, rug_risk: 0.1 }, cfg, { discovered: true }).action, "buy");
+assert.equal(decide(trig, { ...v, rug_risk: 0.6 }, cfg, { discovered: true }).action, "hold");
+assert.equal(decide(trig, v, cfg, { discovered: true }).action, "hold");
+console.log("✓ discovered coins need a low rug-risk answer from Claude");
+const snap: any = { price: 0.5, data_age_sec: 900 };
+const st: any = { position: null, realizedPnlTodayUsd: 0, tradesToday: 0, consecutiveLosses: 0, lastTradeAt: 0, haltedReason: null, paused: false };
+assert.equal(checkRisk({ side: "buy", usdValue: 15, quotedPrice: 0.5, gasUsd: 0.02, feePct: 0.25, isProtectiveExit: false, maxTradeUsd: 15, targetPct: 8 }, st, snap, cfg).ok, false);
+assert.equal(checkRisk({ side: "sell", usdValue: 15, quotedPrice: 0.4, gasUsd: 0.02, feePct: 0.25, isProtectiveExit: true }, st, snap, cfg).ok, true);
+console.log("✓ a coin nobody has traded for 15 min can't be bought, but a sell is never blocked by stale data");
+assert.equal(checkRisk({ side: "buy", usdValue: 20, quotedPrice: 0.5, gasUsd: 0.02, feePct: 0.25, isProtectiveExit: false, maxTradeUsd: 15, targetPct: 8 }, st, { ...snap, data_age_sec: 30 }, cfg).ok, false);
+console.log("✓ discovered trades are capped at DISCOVERY_MAX_TRADE_USD");
+const pos: any = { asset: "GOOD·0000", entryPrice: 1, peakPrice: 1, baseAmount: 10, costUsd: 10, stopLossPct: 4, takeProfitPct: 8, trailingStopPct: 3 };
+const base: any = { price: 0.97, ema_stack: "mixed", low_20bar: 0.9 };
+assert.equal(checkTriggers({ ...base }, pos, cfg).kind, "none"); // -3% is inside a 4% stop
+assert.equal(checkTriggers({ ...base, price: 0.955 }, pos, cfg).kind, "hard_exit");
+console.log("✓ discovered positions use their own wider stop (4%) and target (8%)");
+console.log("\nDiscovery tests passed");

@@ -12,6 +12,9 @@ export interface TradeProposal {
   gasUsd: number;
   feePct: number; // pool fees along the route, one way, in %
   isProtectiveExit: boolean; // stop loss / take profit / trailing / flatten-to-safety
+  maxTradeUsd?: number; // per-trade cap (smaller for discovered coins)
+  targetPct?: number; // take-profit target this trade is aiming for (for the economics check)
+  priceTolerancePct?: number; // how far the on-chain price may sit from the market feed
 }
 
 const intervalSec = (i: string) => {
@@ -23,21 +26,26 @@ export function checkRisk(p: TradeProposal, s: BotState, snap: Snapshot, cfg: Co
   if (cfg.killSwitch) return { ok: false, rule: "KILL_SWITCH is on" };
   if (s.paused && !p.isProtectiveExit) return { ok: false, rule: "paused from Telegram" };
 
-  // Stale data: never act on an old picture of the market
+  // Exits: only gas is checked (slippage is still capped on the swap itself). Never block a sell on stale data.
+  if (p.side === "sell") {
+    if (p.gasUsd > cfg.maxGasUsd * 3) return { ok: false, rule: `gas $${p.gasUsd.toFixed(2)} too high even for a sell` };
+    return { ok: true };
+  }
+
+  // Entries only from here
+  // Stale data: never buy on an old picture of the market (for discovered coins this also means "nobody is trading it")
   if (snap.data_age_sec > intervalSec(cfg.candleInterval) * 2 + 30) return { ok: false, rule: `stale data (${snap.data_age_sec}s old)` };
 
   // Price sanity: the on-chain quote must agree with the market feed
   const impact = Math.abs((p.quotedPrice - snap.price) / snap.price) * 100;
-  if (impact > cfg.maxPriceImpactPct + 0.3) return { ok: false, rule: `on-chain price is ${impact.toFixed(2)}% off the market feed` };
+  const tolerance = p.priceTolerancePct ?? cfg.maxPriceImpactPct + 0.3;
+  if (impact > tolerance) return { ok: false, rule: `on-chain price is ${impact.toFixed(2)}% off the market feed` };
 
   if (p.gasUsd > cfg.maxGasUsd) return { ok: false, rule: `gas $${p.gasUsd.toFixed(2)} > max $${cfg.maxGasUsd}` };
 
-  if (p.side === "sell") return { ok: true }; // exits are always allowed past this point
-
-  // Entries only from here
   if (s.haltedReason) return { ok: false, rule: `desk halted: ${s.haltedReason}` };
   if (s.position) return { ok: false, rule: "one position at a time" };
-  if (p.usdValue > cfg.maxTradeUsd + 0.01) return { ok: false, rule: `trade $${p.usdValue.toFixed(2)} > MAX_TRADE_USD` };
+  if (p.usdValue > (p.maxTradeUsd ?? cfg.maxTradeUsd) + 0.01) return { ok: false, rule: `trade $${p.usdValue.toFixed(2)} > trade limit` };
   if (p.usdValue > cfg.maxPositionUsd) return { ok: false, rule: "MAX_POSITION_USD" };
   if (p.usdValue < 5) return { ok: false, rule: "trade under $5, not worth the fees" };
   if (-s.realizedPnlTodayUsd >= cfg.dailyLossLimitUsd) return { ok: false, rule: "daily loss limit reached" };
@@ -48,8 +56,9 @@ export function checkRisk(p: TradeProposal, s: BotState, snap: Snapshot, cfg: Co
   // Economics: round-trip fees + gas must be small next to the expected move (use the take-profit target)
   const poolFeePct = p.feePct * 2; // round trip
   const gasPct = ((p.gasUsd * 2) / p.usdValue) * 100;
-  if (poolFeePct + gasPct > cfg.takeProfitPct * cfg.maxCostVsTarget)
-    return { ok: false, rule: `fees+gas ${(poolFeePct + gasPct).toFixed(2)}% too big vs ${cfg.takeProfitPct}% target` };
+  const target = p.targetPct ?? cfg.takeProfitPct;
+  if (poolFeePct + gasPct > target * cfg.maxCostVsTarget)
+    return { ok: false, rule: `fees+gas ${(poolFeePct + gasPct).toFixed(2)}% too big vs ${target}% target` };
 
   return { ok: true };
 }

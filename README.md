@@ -25,16 +25,32 @@ Journal        -> every decision + reason to journal.jsonl    src/state.ts
 
 **Exits never wait:** stop loss, take profit and trailing stop are executed by code with no AI vote and no approval. If the AI is unreachable while holding on an exit signal, the bot sells to safety.
 
+## Coin discovery (`TOKEN_MODE=discover`)
+
+Finds new coins on BNB Chain that aren't on the fixed list. Most new coins are scams, so every candidate has to survive a funnel before Claude is even asked:
+
+1. **Discover:** GeckoTerminal's new and trending BNB Chain pools, every 5 minutes.
+2. **Free cut:** pool at least 3 hours old (and under 30 days), $50k+ liquidity, $20k+ volume in the last hour, 30+ buyers *and* sellers, not crashing, and no "everyone buys, nobody sells" honeypot pattern.
+3. **Contract facts (GoPlus):** verified source; not upgradeable; no minting, balance changes, hidden owner, self-destruct, pausing, blacklist, changeable tax or cooldown; buy/sell tax ≤ 5%; 300+ holders; no wallet over 10%, top wallets under 40%.
+4. **Sell simulation (honeypot.is):** rejects honeypots and high-risk results.
+5. **Pool math:** a PancakeSwap v3 route must exist, match the market price within 5%, and lose under 3% on an instant buy-then-sell.
+6. **Watch:** survivors get 1-minute candles and the normal *trend* triggers (no dip-buying unknown coins). Claude gets an extra question: the probability that it's a scam or about to collapse. Above 30% means no buy.
+7. **Smaller, wider limits:** $15 per trade, 8% target, 4% stop, 3% trailing. A coin with no trades in the last ~2.5 minutes can't be bought.
+
+Rejected coins are **benched by reason**: honeypots, high taxes and dangerous contract features are banned for good, while "too new" or "too quiet" get re-checked later. `/discover` in Telegram, and the dashboard's Coin discovery panel, show the watchlist and recent rejections.
+
+Discovery is **on by default in paper mode and off by default in live mode**. Set `TOKEN_MODE=discover` to use it live.
+
 ## The switches
 
 | Variable | Values | What it does |
 |---|---|---|
 | `TRADING_MODE` | `paper` / `live` | Paper simulates fills from real on-chain quotes. Live also needs `I_UNDERSTAND_REAL_MONEY=yes`. |
 | `APPROVAL_MODE` | `telegram` / `off` | `telegram`: every buy waits for your YES. `off`: fully automatic. |
-| `TOKEN_MODE` | `whitelist` / `open` | `open` (any token, behind a safety funnel) is Phase 2. |
+| `TOKEN_MODE` | `whitelist` / `discover` | `discover` adds new coins that pass the safety funnel (default in paper mode). |
 | `KILL_SWITCH` | `true` / `false` | Stops all trading at once. |
 
-Telegram commands: `/status`, `/scan` (how close each coin is to a signal), `/testbuy COIN` (paper only: runs the full buy cycle without waiting for a signal), `/stop` (pause new buys), `/resume`, `/clearhalt` (after a halt), `/calibration` (is the AI's confidence honest?), `/repin` (accept a new Claude version).
+Telegram commands: `/status`, `/scan` (how close each coin is to a signal), `/discover` (coin discovery watchlist and rejections), `/testbuy COIN` (paper only: runs the full buy cycle without waiting for a signal), `/stop` (pause new buys), `/resume`, `/clearhalt` (after a halt), `/calibration` (is the AI's confidence honest?), `/repin` (accept a new Claude version).
 
 **Two setups:** *Trend* buys breakouts and momentum moves. *Dip* (`DIP_BUYS=true`) buys sharply oversold coins once a candle turns back up, so the bot has something to do in falling markets. Dip positions are managed by stop loss / take profit / trailing stop only. Dip buys are riskier: sometimes the dip keeps dipping.
 

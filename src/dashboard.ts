@@ -11,6 +11,7 @@ export interface LiveView {
   coins: () => string[];
   cash: () => Promise<number | null>;
   scan: () => { rows: any[]; lastTickAt: number; note: string };
+  discovery: () => any;
 }
 
 function safeEqual(a: string, b: string) {
@@ -126,6 +127,7 @@ async function buildData(cfg: Config, store: Store, live: LiveView) {
       takeProfitPct: cfg.takeProfitPct,
     },
     scan: live.scan(),
+    discovery: live.discovery(),
     updated: new Date().toISOString(),
   };
 }
@@ -159,6 +161,7 @@ const PAGE = /* html */ `<!doctype html>
 <main>
   <div class="tiles" id="tiles"></div>
   <div class="card"><h2>Scanner: how close each coin is to a buy signal</h2><div id="scanNote" class="muted" style="margin-bottom:8px"></div><div class="scroll"><table id="scan"></table></div></div>
+  <div class="card" id="discCard"><h2>🔎 Coin discovery</h2><div id="discNote" class="muted" style="margin-bottom:8px"></div><div class="scroll"><table id="disc"></table></div><h2 style="margin-top:14px">Recently rejected</h2><div class="scroll"><table id="rej"></table></div></div>
   <div class="card"><h2>Realised P&amp;L over time (USD)</h2><div id="chart"><svg id="svg"></svg><div id="tip"></div></div><div id="chartNote" class="muted"></div></div>
   <div class="card"><h2>Recent trades</h2><div class="scroll"><table id="trades"></table></div></div>
   <div class="card"><h2>What the bot looked at (latest first)</h2><div class="scroll"><table id="decisions"></table></div></div>
@@ -204,6 +207,19 @@ function render(d) {
       '<td class="nw ' + (r.move15 >= r.move15Need ? 'good' : '') + '">' + r.move15 + '% <span class="muted">/ ' + r.move15Need + '%</span></td>' +
       '<td class="nw">' + esc(r.emas) + ' · RSI ' + r.rsi + (r.dipReady ? ' <span class="good">· oversold</span>' : '') + (r.chaotic ? ' <span class="bad">· too volatile</span>' : '') + '</td>' +
       '<td>' + (r.result.kind === 'entry_candidate' ? '🟢 <b>yes</b>' : '<span class="muted">' + esc(r.result.reason) + '</span>') + '</td></tr>').join("");
+
+  const dc = d.discovery;
+  $("discCard").style.display = dc.on ? "" : "none";
+  if (dc.on) {
+    $("discNote").textContent = (dc.lastRefreshAt ? "Last refresh " + Math.round((Date.now() - dc.lastRefreshAt) / 60000) + " min ago · " : "") + dc.note;
+    $("disc").innerHTML = dc.watching.length
+      ? '<tr><th>Coin</th><th>Liquidity</th><th>Pool age</th><th>Holders</th><th>Top wallet</th><th>Tax</th><th>Round trip</th></tr>' +
+        dc.watching.map((w) => '<tr><td class="nw"><b>' + esc(w.coin) + '</b></td><td class="nw">$' + Math.round(w.facts.liquidityUsd / 1000) + 'k</td><td class="nw">' + w.facts.poolAgeHours.toFixed(1) + 'h</td><td>' + (w.facts.holderCount ?? '?') + '</td><td>' + (w.facts.topHolderPct ?? '?') + '%</td><td class="nw">' + (w.facts.buyTaxPct ?? '?') + ' / ' + (w.facts.sellTaxPct ?? '?') + '%</td><td>−' + (w.facts.roundTripLossPct ?? '?') + '%</td></tr>').join("")
+      : '<tr><td class="muted">No coins have passed every check yet. That\'s normal: most new coins fail.</td></tr>';
+    $("rej").innerHTML = dc.rejections.length
+      ? dc.rejections.map((r) => '<tr><td class="nw">' + time(r.time) + '</td><td class="nw">' + esc(r.token) + '</td><td class="muted">' + esc(r.reason) + '</td></tr>').join("")
+      : '<tr><td class="muted">Nothing checked yet.</td></tr>';
+  }
 
   drawChart(d.equity);
 

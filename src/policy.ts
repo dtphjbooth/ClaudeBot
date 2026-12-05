@@ -6,7 +6,7 @@ import type { Config } from "./config.js";
 
 export type Decision = { action: "buy" | "sell" | "hold"; why: string };
 
-export function decide(trigger: Trigger, verdict: Verdict | null, cfg: Config): Decision {
+export function decide(trigger: Trigger, verdict: Verdict | null, cfg: Config, opts: { discovered?: boolean } = {}): Decision {
   if (trigger.kind === "hard_exit") return { action: "sell", why: trigger.reason };
   if (trigger.kind === "none") return { action: "hold", why: trigger.reason };
 
@@ -14,6 +14,10 @@ export function decide(trigger: Trigger, verdict: Verdict | null, cfg: Config): 
     // No answer from the AI means nothing passes.
     if (!verdict) return { action: "hold", why: "AI unavailable, entries need its confirmation" };
     if (verdict.data_problem > 0.5) return { action: "hold", why: `AI flagged a likely data problem (${verdict.data_problem})` };
+    if (opts.discovered) {
+      if (verdict.rug_risk == null) return { action: "hold", why: "discovered coin: no rug-risk answer" };
+      if (verdict.rug_risk > cfg.discoveryMaxRugRisk) return { action: "hold", why: `discovered coin: rug risk ${verdict.rug_risk} > ${cfg.discoveryMaxRugRisk}` };
+    }
     if (trigger.setup === "dip") {
       // Dip buy: the AI must see the fall as running out of steam, not a crash in progress
       if (verdict.regime === "chaotic") return { action: "hold", why: "dip: market chaotic" };

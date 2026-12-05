@@ -12,6 +12,7 @@ import { Store } from "./state.js";
 import { Telegram } from "./telegram.js";
 import { calibrationReport } from "./calibration.js";
 import { startDashboard } from "./dashboard.js";
+import { Discovery } from "./discovery.js";
 
 // If startup fails (e.g. a missing setting), tell you on Telegram as well as in the Railway logs.
 async function reportFatal(err: unknown): Promise<never> {
@@ -60,13 +61,21 @@ let lastTickNote = "not run yet";
 let pendingTestBuy: string | null = null; // set by /testbuy, handled on the next check
 
 function scanRows() {
-  return activeAssets.map((a) => {
+  const list = [...activeAssets, ...(discovery ? [...discovery.watch.values()].map((w) => w.asset) : [])];
+  return list.map((a) => {
     const snap = lastSnaps[a.name];
     return { coin: a.name, ...(snap ? nearMiss(snap, cfg) : { missing: true }) };
   });
 }
 
-const assetByName = (n: string) => cfg.chain.assets[n];
+const discovery = cfg.tokenMode === "discover" ? new Discovery(cfg, exec, store) : null;
+
+// Main coins first, then coins on the discovery watchlist, then the coin we're holding (survives restarts)
+const assetByName = (n: string): Asset => {
+  const a = cfg.chain.assets[n] ?? discovery?.find(n) ?? (s().position?.asset === n ? s().position?.assetInfo : undefined);
+  if (!a) throw new Error(`unknown coin ${n}`);
+  return a;
+};
 
 async function halt(reason: string) {
   if (s().haltedReason) return;
@@ -125,6 +134,17 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
       pendingTestBuy = coin;
       return `🧪 Test buy of ${coin} queued for the next check (within ${cfg.pollSec}s). Claude will be asked as normal, then the risk checks and your approval run.`;
     }
+    case "/discover": {
+      if (!discovery) return "Coin discovery is off (TOKEN_MODE=whitelist).";
+      const ago = discovery.lastRefreshAt ? Math.round((Date.now() - discovery.lastRefreshAt) / 60000) + " min ago" : "not yet";
+      const lines = [`🔎 Discovery: last refresh ${ago}`, discovery.lastRefreshNote, "", `Watching (${discovery.watch.size}):`];
+      for (const w of discovery.watch.values()) lines.push(`• ${w.asset.name}: ${discoveryFactsLine(w.asset)}`);
+      if (!discovery.watch.size) lines.push("• none yet");
+      lines.push("", "Recent rejections:");
+      for (const r of discovery.rejections.slice(0, 10)) lines.push(`✗ ${r.token}: ${r.reason}`);
+      if (!discovery.rejections.length) lines.push("✗ none yet");
+      return lines.join("\n");
+    }
     case "/calibration":
       return calibrationReport(store.journalPath, store.pricesFile, cfg.calibrationHorizonMin);
     case "/status": {
@@ -144,9 +164,15 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
       ].join("\n");
     }
     default:
-      return "Commands: /status /scan /testbuy COIN /stop /resume /clearhalt /calibration /repin";
+      return "Commands: /status /scan /discover /testbuy COIN /stop /resume /clearhalt /calibration /repin";
   }
 });
+
+function discoveryFactsLine(asset: Asset) {
+  const f = discovery?.factsFor(asset.name);
+  if (!f) return "";
+  return `Liquidity $${Math.round(f.liquidityUsd / 1000)}k · pool ${f.poolAgeHours.toFixed(1)}h old · ${f.holderCount ?? "?"} holders · top wallet ${f.topHolderPct ?? "?"}% · tax ${f.buyTaxPct ?? "?"}/${f.sellTaxPct ?? "?"}% · round trip −${f.roundTripLossPct ?? "?"}%`;
+}
 
 function closePosition(fill: { quoteDelta: number; gasUsd: number }) {
   const st = s();
@@ -170,8 +196,10 @@ async function trade(
 ) {
   const st = s();
   const bal = await exec.balances(st, asset);
+  const tradeCap = asset.discovered ? Math.min(cfg.discoveryMaxTradeUsd, cfg.maxTradeUsd) : cfg.maxTradeUsd;
+  const targetPct = asset.discovered ? cfg.discoveryTakeProfitPct : cfg.takeProfitPct;
   const amountIn =
-    side === "buy" ? Math.min(cfg.maxTradeUsd, cfg.maxPositionUsd, bal.quote * 0.98) : Math.min(st.position?.baseAmount ?? bal.base, bal.base);
+    side === "buy" ? Math.min(tradeCap, cfg.maxPositionUsd, bal.quote * 0.98) : Math.min(st.position?.baseAmount ?? bal.base, bal.base);
   if (amountIn <= 0) {
     store.journal({ event: "skip", asset: asset.name, side, why: "nothing to trade" });
     return;
@@ -179,7 +207,17 @@ async function trade(
 
   const q = await exec.quote(asset, side, amountIn, nativeUsd);
   const risk = checkRisk(
-    { side, usdValue: q.usdValue, quotedPrice: q.price, gasUsd: q.gasUsd, feePct: q.feePct, isProtectiveExit: protective },
+    {
+      side,
+      usdValue: q.usdValue,
+      quotedPrice: q.price,
+      gasUsd: q.gasUsd,
+      feePct: q.feePct,
+      isProtectiveExit: protective,
+      maxTradeUsd: tradeCap,
+      targetPct,
+      priceTolerancePct: asset.discovered ? 3 : undefined,
+    },
     st,
     snap,
     cfg,
@@ -190,9 +228,13 @@ async function trade(
   // Approval gate: buys wait for you when APPROVAL_MODE=telegram. Sells never wait, they reduce risk.
   if (side === "buy" && cfg.approvalMode === "telegram") {
     const msg = [
-      `🟢 BUY ${asset.name} (${cfg.mode.toUpperCase()})${setup === "dip" ? " · DIP BUY" : setup === "test" ? " · TEST" : ""}`,
+      `🟢 BUY ${asset.name} (${cfg.mode.toUpperCase()})${setup === "dip" ? " · DIP BUY" : setup === "test" ? " · TEST" : ""}${asset.discovered ? " · ⚠️ NEW COIN" : ""}`,
       `Size: $${q.usdValue.toFixed(2)} at ~$${q.price.toPrecision(6)}`,
-      `Stop: -${cfg.stopLossPct}% | Target: +${cfg.takeProfitPct}% | Gas: ~$${q.gasUsd.toFixed(3)}`,
+      asset.discovered
+        ? `Stop: -${cfg.discoveryStopLossPct}% | Target: +${cfg.discoveryTakeProfitPct}% | Gas: ~$${q.gasUsd.toFixed(3)}`
+        : `Stop: -${cfg.stopLossPct}% | Target: +${cfg.takeProfitPct}% | Gas: ~$${q.gasUsd.toFixed(3)}`,
+      asset.discovered ? discoveryFactsLine(asset) : "",
+      asset.discovered ? `Contract: ${asset.address}` : "",
       `Route: ${q.route.label}`,
       `Why: ${why}`,
       verdict ? `AI: ${verdict.reasons.action ?? ""} (confidence ${verdict.action_confidence})` : "",
@@ -215,6 +257,10 @@ async function trade(
     st.position = {
       asset: asset.name,
       setup,
+      assetInfo: asset,
+      ...(asset.discovered
+        ? { takeProfitPct: cfg.discoveryTakeProfitPct, stopLossPct: cfg.discoveryStopLossPct, trailingStopPct: cfg.discoveryTrailingStopPct }
+        : {}),
       entryPrice: fill.price,
       peakPrice: fill.price,
       baseAmount: fill.baseDelta,
@@ -229,6 +275,7 @@ async function trade(
   } else {
     const { pnl, halted } = closePosition(fill);
     store.journal({ event: "fill", asset: asset.name, side, ...fill, pnlUsd: pnl, why });
+    if (asset.discovered) discovery?.remove(asset.name, "already traded", 6);
     await tg.send(`🔴 Sold ${asset.name} @ $${fill.price.toPrecision(6)} (${cfg.mode}) | P&L $${pnl.toFixed(2)}\nWhy: ${why}${fill.txHash ? `\ntx: ${fill.txHash}` : ""}`);
     if (halted) await tg.send(`🛑 Buying halted: ${halted}. Send /clearhalt to resume.`);
   }
@@ -255,10 +302,14 @@ async function emergencyExit(reason: string) {
   }
 }
 
-async function getSnapshot(feedSymbol: string): Promise<Snapshot> {
+async function getSnapshot(feedSymbol: string, cacheSec = 60): Promise<Snapshot> {
   let lastErr: Error | null = null;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
+      if (feedSymbol.startsWith("gt:")) {
+        if (!discovery) throw new Error("discovery is off");
+        return buildSnapshot(feedSymbol, await discovery.candles(feedSymbol.slice(3), cacheSec));
+      }
       return buildSnapshot(feedSymbol, await fetchCandles(feedSymbol, cfg.candleInterval));
     } catch (e) {
       lastErr = e as Error;
@@ -272,7 +323,8 @@ async function getSnapshot(feedSymbol: string): Promise<Snapshot> {
 async function askJudge(asset: Asset, snap: Snapshot, holding: boolean, reason: string): Promise<{ verdict: Verdict | null; model?: string }> {
   const st = s();
   st.lastAiCallAt[asset.name] = Date.now();
-  const r = await judge.ask(snap, holding, `${asset.name}: ${reason}`);
+  const facts = asset.discovered ? discovery?.factsFor(asset.name) : undefined;
+  const r = await judge.ask(snap, holding, `${asset.name}: ${reason}`, facts as Record<string, unknown> | undefined);
   if (!r.ok) {
     aiFailures++;
     store.journal({ event: "ai_error", asset: asset.name, error: r.error, malformed: r.malformed, consecutive: aiFailures });
@@ -322,7 +374,20 @@ async function tick() {
   if (st.position) {
     lastTickNote = `holding ${st.position.asset}: watching exits only`;
     const asset = assetByName(st.position.asset);
-    const snap = snapByFeed[asset.feedSymbol];
+    let snap = snapByFeed[asset.feedSymbol];
+    if (asset.discovered) {
+      try {
+        snap = await getSnapshot(asset.feedSymbol, cfg.pollSec);
+        // Use the live on-chain sell price for exits: thin coins can move between candles
+        const q = await exec.quote(asset, "sell", st.position.baseAmount, nativeUsd);
+        snap = { ...snap, price: q.price };
+        lastPrice[asset.name] = q.price;
+        lastSnaps[asset.name] = snap;
+      } catch (e) {
+        store.journal({ event: "data_error", feed: asset.feedSymbol, error: (e as Error).message });
+        snap = undefined as unknown as Snapshot;
+      }
+    }
     if (!snap) {
       await halt(`market data for ${asset.name} stopped updating`);
       await emergencyExit(`${asset.name} market data stopped after 2 retries`);
@@ -385,10 +450,31 @@ async function tick() {
     return;
   }
 
+  // Coin discovery: refresh the watchlist (rate-limited inside) and add watched coins to this scan
+  const scanList: Asset[] = [...available];
+  if (discovery) {
+    try {
+      await discovery.refresh(nativeUsd);
+    } catch (e) {
+      store.journal({ event: "error", where: "discovery", error: (e as Error).message });
+    }
+    for (const w of discovery.watch.values()) {
+      try {
+        const sn = await getSnapshot(w.asset.feedSymbol, 60);
+        snapByFeed[w.asset.feedSymbol] = sn;
+        lastSnaps[w.asset.name] = sn;
+        lastPrice[w.asset.name] = sn.price;
+        scanList.push(w.asset);
+      } catch (e) {
+        store.journal({ event: "data_error", feed: w.asset.feedSymbol, error: (e as Error).message });
+      }
+    }
+  }
+
   const candidates: { asset: Asset; snap: Snapshot; trigger: Trigger; score: number }[] = [];
-  for (const asset of available) {
+  for (const asset of scanList) {
     const snap = snapByFeed[asset.feedSymbol];
-    const trigger = checkTriggers(snap, null, cfg);
+    const trigger = checkTriggers(snap, null, cfg, { allowDip: !asset.discovered }); // no dip-buying unknown coins
     if (trigger.kind !== "entry_candidate") continue;
     if (Date.now() - (st.lastAiCallAt[asset.name] ?? 0) < cfg.aiCooldownSec * 1000) continue; // asked recently
     // Rank in code: volume surge plus momentum relative to the coin's own volatility
@@ -402,7 +488,8 @@ async function tick() {
   store.journal({ event: "candidates", ranked: candidates.map((c) => ({ asset: c.asset.name, score: +c.score.toFixed(2), why: c.trigger.reason })) });
 
   const { verdict, model } = await askJudge(best.asset, best.snap, false, best.trigger.reason);
-  const decision = decide(best.trigger, verdict, cfg);
+  const decision = decide(best.trigger, verdict, cfg, { discovered: best.asset.discovered });
+  if (best.asset.discovered && decision.action === "hold" && decision.why.includes("rug risk")) discovery?.remove(best.asset.name, decision.why, 24);
   store.journal({ event: "decision", asset: best.asset.name, trigger: best.trigger, snapshot: best.snap, verdict, model, decision });
   if (decision.action === "buy" && best.trigger.kind === "entry_candidate")
     await trade(best.asset, "buy", best.snap, decision.why, false, verdict ?? undefined, best.trigger.setup);
@@ -426,6 +513,16 @@ async function main() {
     coins: () => activeAssets.map((a) => a.name),
     cash: async () => (await exec.balances(s(), activeAssets[0])).quote,
     scan: () => ({ rows: scanRows(), lastTickAt, note: lastTickNote }),
+    discovery: () =>
+      discovery
+        ? {
+            on: true,
+            lastRefreshAt: discovery.lastRefreshAt,
+            note: discovery.lastRefreshNote,
+            watching: [...discovery.watch.values()].map((w) => ({ coin: w.asset.name, address: w.asset.address, facts: w.facts })),
+            rejections: discovery.rejections.slice(0, 15),
+          }
+        : { on: false },
   });
   await tg.send(`⏳ Starting up (${cfg.mode}, ${cfg.chain.name}). Checking coins on-chain...`);
 
@@ -439,7 +536,7 @@ async function main() {
   if (!activeAssets.length) throw new Error("No coins passed the on-chain token check");
 
   await tg.send(
-    `🤖 Bot started (${cfg.mode}, ${cfg.chain.name}, approval ${cfg.approvalMode}).\nCoins: ${activeAssets.map((a) => a.name).join(", ")}\nSend /status any time.`,
+    `🤖 Bot started (${cfg.mode}, ${cfg.chain.name}, approval ${cfg.approvalMode}).\nCoins: ${activeAssets.map((a) => a.name).join(", ")}${discovery ? "\n🔎 Coin discovery ON (/discover)" : ""}\nSend /status any time.`,
   );
 
   let busy = false;

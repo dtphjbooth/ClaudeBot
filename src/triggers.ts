@@ -9,14 +9,17 @@ export type Trigger =
   | { kind: "exit_candidate"; reason: string } // ask the AI: sell?
   | { kind: "hard_exit"; reason: string }; // code sells immediately, no AI vote
 
-export function checkTriggers(snap: Snapshot, position: Position | null, cfg: Config): Trigger {
+export function checkTriggers(snap: Snapshot, position: Position | null, cfg: Config, opts: { allowDip?: boolean } = {}): Trigger {
   if (position) {
     // Exits on a number: stop loss, take profit, trailing stop. Final authority, no model involved.
     const changePct = ((snap.price - position.entryPrice) / position.entryPrice) * 100;
     const fromPeakPct = ((snap.price - position.peakPrice) / position.peakPrice) * 100;
-    if (changePct <= -cfg.stopLossPct) return { kind: "hard_exit", reason: `stop loss hit (${changePct.toFixed(2)}%)` };
-    if (changePct >= cfg.takeProfitPct) return { kind: "hard_exit", reason: `take profit hit (+${changePct.toFixed(2)}%)` };
-    if (changePct > 0.5 && fromPeakPct <= -cfg.trailingStopPct)
+    const sl = position.stopLossPct ?? cfg.stopLossPct;
+    const tp = position.takeProfitPct ?? cfg.takeProfitPct;
+    const trail = position.trailingStopPct ?? cfg.trailingStopPct;
+    if (changePct <= -sl) return { kind: "hard_exit", reason: `stop loss hit (${changePct.toFixed(2)}%)` };
+    if (changePct >= tp) return { kind: "hard_exit", reason: `take profit hit (+${changePct.toFixed(2)}%)` };
+    if (changePct > 0.5 && fromPeakPct <= -trail)
       return { kind: "hard_exit", reason: `trailing stop hit (${fromPeakPct.toFixed(2)}% from peak)` };
 
     // Dip buys are bought while EMAs point down, so trend-based soft exits don't apply: stops/targets manage them
@@ -43,7 +46,7 @@ export function checkTriggers(snap: Snapshot, position: Position | null, cfg: Co
 
   // Dip: sharply oversold and the latest candle closed up (a first sign of a bounce)
   const dip =
-    cfg.dipBuys && snap.rsi_14 <= cfg.dipRsiMax && snap.return_15bars_pct <= -cfg.dipMinDropPct && snap.return_1bar_pct > 0;
+    cfg.dipBuys && opts.allowDip !== false && snap.rsi_14 <= cfg.dipRsiMax && snap.return_15bars_pct <= -cfg.dipMinDropPct && snap.return_1bar_pct > 0;
   if (dip)
     return {
       kind: "entry_candidate",
