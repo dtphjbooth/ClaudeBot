@@ -37,24 +37,8 @@ export function checkTriggers(snap: Snapshot, position: Position | null, cfg: Co
   }
 
   // Flat: look for a trend starting
-  // Chaos filter: judged on the bars BEFORE the signal, otherwise every breakout bar would block itself
-  if (snap.atr_percentile_before_bar >= 90) return { kind: "none", reason: "market already in top-10% volatility, too chaotic to enter" };
-
-  // Bear-market switch: sit out entirely unless bitcoin is above its 50-day average (missing data = no)
-  if (cfg.regimeFilter && snap.btc_daily_uptrend !== true) return { kind: "none", reason: "bear-market switch: bitcoin below its 50-day average" };
-
-  // Market filter: sit out unless both this coin and bitcoin are in a bigger-picture uptrend (missing data = no)
-  if (cfg.marketFilter && (snap.coin_1h_uptrend !== true || snap.btc_1h_uptrend !== true))
-    return { kind: "none", reason: `market filter: ${snap.coin_1h_uptrend !== true ? "coin" : "bitcoin"} not in a 1h uptrend` };
-
-  // Sentiment filter: Fear & Greed in range, and enough coins in uptrends (missing data = no)
-  if (cfg.sentimentFilter) {
-    const fg = snap.fear_greed, br = snap.market_breadth_pct;
-    if (fg === undefined || br === undefined) return { kind: "none", reason: "sentiment filter: sentiment data missing" };
-    if (fg < cfg.sentimentMinFearGreed) return { kind: "none", reason: `sentiment filter: extreme fear (${fg})` };
-    if (fg > cfg.sentimentMaxFearGreed) return { kind: "none", reason: `sentiment filter: extreme greed (${fg})` };
-    if (br < cfg.sentimentMinBreadthPct) return { kind: "none", reason: `sentiment filter: only ${br}% of coins in uptrends` };
-  }
+  const blocked = entryBlock(snap, cfg);
+  if (blocked) return { kind: "none", reason: blocked };
 
   const trendStyle = cfg.entryStyle !== "pullback";
   const pullbackStyle = cfg.entryStyle !== "trend";
@@ -93,6 +77,36 @@ export function checkTriggers(snap: Snapshot, position: Position | null, cfg: Co
   return { kind: "none", reason: "no entry signal" };
 }
 
+// The gain the economics check measures costs against. With no (or a huge) target, use 25%: costs must still be
+// small next to a realistic win, not next to 10,000%.
+export const costReferencePct = (takeProfitPct: number) => Math.min(takeProfitPct, 25);
+
+// Market-wide reasons not to buy anything right now (null = clear). Shared by every entry type, re-entries included.
+export function entryBlock(snap: Snapshot, cfg: Config): string | null {
+  // Chaos filter: judged on the bars BEFORE the signal, otherwise every breakout bar would block itself
+  if (snap.atr_percentile_before_bar >= 90) return "market already in top-10% volatility, too chaotic to enter";
+  // Bear-market switch: sit out entirely unless bitcoin is above its 50-day average (missing data = no)
+  if (cfg.regimeFilter && snap.btc_daily_uptrend !== true) return "bear-market switch: bitcoin below its 50-day average";
+  // Market filter: sit out unless both this coin and bitcoin are in a bigger-picture uptrend (missing data = no)
+  if (cfg.marketFilter && (snap.coin_1h_uptrend !== true || snap.btc_1h_uptrend !== true))
+    return `market filter: ${snap.coin_1h_uptrend !== true ? "coin" : "bitcoin"} not in a 1h uptrend`;
+  // Sentiment filter: Fear & Greed in range, and enough coins in uptrends (missing data = no)
+  if (cfg.sentimentFilter) {
+    const fg = snap.fear_greed, br = snap.market_breadth_pct;
+    if (fg === undefined || br === undefined) return "sentiment filter: sentiment data missing";
+    if (fg < cfg.sentimentMinFearGreed) return `sentiment filter: extreme fear (${fg})`;
+    if (fg > cfg.sentimentMaxFearGreed) return `sentiment filter: extreme greed (${fg})`;
+    if (br < cfg.sentimentMinBreadthPct) return `sentiment filter: only ${br}% of coins in uptrends`;
+  }
+  return null;
+}
+
+// Re-entry (lab only for now): a coin sold by its trailing stop or target within the last 20 candles,
+// still in a bullish EMA stack, closes above the peak it reached before the sale = the trend has resumed.
+export function isReentry(snap: Snapshot, cfg: Config, last: { peak: number; barsAgo: number } | undefined): boolean {
+  return !!last && last.barsAgo <= 20 && !entryBlock(snap, cfg) && snap.ema_stack === "bullish" && snap.price > last.peak && snap.rsi_14 < 80;
+}
+
 // Scanner view: how close each coin is to an entry signal (for /scan and the dashboard)
 export function nearMiss(snap: Snapshot, cfg: Config) {
   const momentumNeed = Math.max(cfg.momentumMinPct, cfg.momentumAtrMult * snap.atr_14_pct);
@@ -119,11 +133,13 @@ export function exitLevels(cfg: Config, snap: Snapshot) {
   }
   const a = snap.atr_14_pct;
   const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+  const open = cfg.uncappedExits;
   const stop = clamp(cfg.atrStopMult * a, 0.4, 8);
   return {
     stopLossPct: +stop.toFixed(2),
-    takeProfitPct: +clamp(cfg.atrTargetMult * a, stop * 1.5, 25).toFixed(2),
-    trailingStopPct: +clamp(cfg.atrTrailMult * a, 0.3, 8).toFixed(2),
-    trailingStartPct: +clamp(cfg.atrTrailStartMult * a, 0.3, 15).toFixed(2),
+    // No target (ATR_TARGET_MULT=0): 10,000% is never reached, so only the trailing stop or a trend exit sells
+    takeProfitPct: cfg.atrTargetMult <= 0 ? 10_000 : +clamp(cfg.atrTargetMult * a, stop * 1.5, open ? 1000 : 25).toFixed(2),
+    trailingStopPct: +clamp(cfg.atrTrailMult * a, 0.3, open ? 30 : 8).toFixed(2),
+    trailingStartPct: +clamp(cfg.atrTrailStartMult * a, 0.3, open ? 50 : 15).toFixed(2),
   };
 }

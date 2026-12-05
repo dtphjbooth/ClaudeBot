@@ -277,6 +277,10 @@ export function loadConfig() {
     atrTargetMult: num("ATR_TARGET_MULT", 4),
     atrTrailMult: num("ATR_TRAIL_MULT", 2),
     atrTrailStartMult: num("ATR_TRAIL_START_MULT", 3),
+    // ATR_TARGET_MULT=0 means no profit target: the trailing stop and trend exits decide.
+    // Caps keep volatility-scaled exits sane: target ≤25%, trailing ≤8%, trailing start ≤15%. UNCAPPED_EXITS=true lifts them
+    // (target and trailing can then follow a big trend; the stop loss stays capped at 8%).
+    uncappedExits: bool("UNCAPPED_EXITS", false),
 
     // Economics: round-trip fees + gas must be under this fraction of the take-profit target
     maxCostVsTarget: num("MAX_COST_VS_TARGET", 0.5),

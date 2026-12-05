@@ -3,7 +3,7 @@ process.env.ANTHROPIC_API_KEY ??= "test";
 process.env.APPROVAL_MODE = "off";
 import assert from "node:assert/strict";
 import { loadConfig } from "../src/config.js";
-import { runBacktest, formatReport, INTERVAL_MS } from "../src/backtest.js";
+import { runBacktest, formatReport, formatExitStudy, INTERVAL_MS } from "../src/backtest.js";
 
 const cfg = loadConfig();
 let calls = 0;
@@ -43,6 +43,14 @@ if (r.pick) {
   assert.ok(live.every((f) => f.tuneProfitable / f.total <= fam.tuneProfitable / fam.total), "chosen family has the most profitable variations");
   assert.equal(r.sizes.length, 4, "current cap + 25/50/100%");
   assert.ok(r.sizes.every((z) => Number.isFinite(z.pnlUsd) && z.maxDrawdownPct >= 0));
+  const e = r.exits!;
+  assert.equal(e.variants.length, 34, "current ± re-entry + 4 targets x 2 trails x 2 starts x re-entry");
+  assert.ok(e.variants.every((v) => Number.isFinite(v.tune.pnlUsd) && Number.isFinite(v.check.pnlUsd)));
+  assert.ok(e.afterSale.length >= 1 && e.targetEffect.length === 5);
+  if (e.passes) assert.ok(e.best!.tune.pnlUsd > e.baseline.tune.pnlUsd && e.best!.check.pnlUsd > e.baseline.check.pnlUsd);
+  const exitText = formatExitStudy(r);
+  assert.ok(exitText.length < 4000, `exit study fits a Telegram message (${exitText.length})`);
+  console.log(`✓ exit study: ${e.variants.length} variations, ${e.reentryEffect.reentryTrades} re-entries, ${exitText.length} chars`);
   console.log(`✓ family pick (${fam.name}) and trade sizes: ${r.sizes.map((z) => `${z.pct ?? "cap"} ${z.pnlUsd.toFixed(2)}`).join(", ")}`);
 } else console.log("(no pick on fake data: family/size checks skipped)");
 assert.equal(r.pickTradable, null, "tradable-only result is for wide runs");

@@ -7,7 +7,7 @@
 //   profitable in the most recent stretch on its own, and not dependent on one exact setting.
 import type { Asset, Config } from "./config.js";
 import { ema, pct, round, type Candle, type Snapshot } from "./market.js";
-import { checkTriggers, exitLevels } from "./triggers.js";
+import { checkTriggers, costReferencePct, exitLevels, isReentry } from "./triggers.js";
 import type { Position } from "./state.js";
 
 const FEED = "https://data-api.binance.vision/api/v3/klines";
@@ -238,6 +238,8 @@ export interface BtTrade {
   pnlUsd: number;
   pnlPct: number;
   reason: string;
+  after10Pct?: number; // how far the coin moved in the 10 candles after the sale (positive = sold too early)
+  after20Pct?: number;
 }
 
 export interface BtResult {
@@ -270,7 +272,7 @@ export async function simulate(
   costs: BacktestCosts | ((coin: string) => BacktestCosts),
   startCash: number,
   recentFrom: number,
-  opts: { stopsOnly?: boolean; fromTime?: number; toTime?: number; maxPositions?: number; sizePct?: number } = {},
+  opts: { stopsOnly?: boolean; fromTime?: number; toTime?: number; maxPositions?: number; sizePct?: number; reentry?: boolean } = {},
 ): Promise<BtResult> {
   const fromTime = opts.fromTime ?? -Infinity;
   const toTime = opts.toTime ?? Infinity;
@@ -282,7 +284,8 @@ export async function simulate(
   const costFor = typeof costs === "function" ? costs : () => costs;
   const sideOf = (coin: string) => (costFor(coin).feePct + costFor(coin).slippagePct) / 100;
 
-  type Open = Position & { coin: string; entryTime: number; entryCostUsd: number };
+  type Open = Position & { coin: string; entryTime: number; entryCostUsd: number; reentry?: boolean };
+  const lastExit = new Map<string, { peak: number; time: number; reason: string }>();
   let cash = startCash;
   const open: Open[] = [];
   let lastTradeAt = 0, haltedDay = "", curDay = "", dayPnl = 0, dayTrades = 0, losingRun = 0;
@@ -296,7 +299,8 @@ export async function simulate(
     const pnl = proceeds - p.entryCostUsd;
     costsUsd += p.baseAmount * fillOpen * side + gas;
     cash += proceeds;
-    trades.push({ coin: p.coin, setup: p.setup ?? "trend", entryTime: p.entryTime, exitTime, entry: p.entryPrice, exit: fillPx, pnlUsd: pnl, pnlPct: (pnl / p.entryCostUsd) * 100, reason });
+    lastExit.set(p.coin, { peak: p.peakPrice, time: exitTime, reason });
+    trades.push({ coin: p.coin, setup: p.reentry ? "reentry" : (p.setup ?? "trend"), entryTime: p.entryTime, exitTime, entry: p.entryPrice, exit: fillPx, pnlUsd: pnl, pnlPct: (pnl / p.entryCostUsd) * 100, reason });
     return pnl;
   };
 
@@ -360,7 +364,7 @@ export async function simulate(
     // 2. Look for new buys while there's a free slot
     if (open.length >= maxPositions || now < fromTime) continue;
     if (haltedDay === d || dayTrades >= cfg.maxTradesPerDay || now - lastTradeAt < cfg.tradeCooldownSec * 1000) continue;
-    let best: { coin: string; i: number; setup: "trend" | "dip" | "pullback"; score: number; snap: Snapshot } | null = null;
+    let best: { coin: string; i: number; setup: "trend" | "dip" | "pullback" | "reentry"; score: number; snap: Snapshot } | null = null;
     for (const coin of coins) {
       if (open.some((p) => p.coin === coin)) continue;
       const s = series.get(coin)!;
@@ -368,10 +372,16 @@ export async function simulate(
       if (i === undefined || i < 120 || i + 1 >= s.length) continue;
       const snap = s.at(i);
       const trig = checkTriggers(snap, null, cfg);
-      if (trig.kind !== "entry_candidate" || trig.setup === "test") continue;
-      const strength = trig.setup === "dip" ? -snap.return_15bars_pct : trig.setup === "pullback" ? Math.max(0, snap.return_60bars_pct) : Math.max(0, snap.return_15bars_pct);
+      let setup: "trend" | "dip" | "pullback" | "reentry" | null = trig.kind === "entry_candidate" && trig.setup !== "test" ? trig.setup : null;
+      if (!setup && opts.reentry) {
+        const le = lastExit.get(coin);
+        const ei = le && /trailing|take profit/.test(le.reason) ? index.get(coin)!.get(le.time) : undefined;
+        if (le && ei !== undefined && isReentry(snap, cfg, { peak: le.peak, barsAgo: i - ei })) setup = "reentry";
+      }
+      if (!setup) continue;
+      const strength = setup === "dip" ? -snap.return_15bars_pct : setup === "pullback" ? Math.max(0, snap.return_60bars_pct) : Math.max(0, snap.return_15bars_pct);
       const score = snap.volume_vs_20bar_avg + strength / Math.max(snap.atr_14_pct, 0.01);
-      if (!best || score > best.score) best = { coin, i, setup: trig.setup, score, snap };
+      if (!best || score > best.score) best = { coin, i, setup, score, snap };
     }
     if (!best) continue;
     // Split the money across the free slots. sizePct: trade a share of the account value instead of the fixed cap.
@@ -381,7 +391,7 @@ export async function simulate(
     const levels = exitLevels(cfg, best.snap);
     const side = sideOf(best.coin), gas = costFor(best.coin).gasUsd;
     const costPct = side * 2 * 100 + ((gas * 2) / size) * 100;
-    if (costPct > levels.takeProfitPct * cfg.maxCostVsTarget) continue;
+    if (costPct > costReferencePct(levels.takeProfitPct) * cfg.maxCostVsTarget) continue;
     const s = series.get(best.coin)!;
     const fillPx = s.candles[best.i + 1].open * (1 + side);
     costsUsd += size * side + gas;
@@ -389,7 +399,8 @@ export async function simulate(
     open.push({
       asset: best.coin,
       coin: best.coin,
-      setup: best.setup,
+      setup: best.setup === "reentry" ? "trend" : best.setup,
+      reentry: best.setup === "reentry",
       entryPrice: fillPx,
       peakPrice: fillPx,
       baseAmount: (size - gas) / fillPx,
@@ -408,6 +419,15 @@ export async function simulate(
     let lastIdx = s.candles.length - 1;
     while (lastIdx > 0 && s.candles[lastIdx].openTime > toTime) lastIdx--;
     close(p, s.candles[lastIdx].close, s.candles[lastIdx].openTime, "end of test");
+  }
+  // What happened after each sale: did the coin keep rising? (uses later candles, so only for reporting)
+  for (const t of trades) {
+    if (t.reason === "end of test") continue;
+    const s = series.get(t.coin)!, ei = index.get(t.coin)!.get(t.exitTime);
+    if (ei === undefined) continue;
+    const px = t.exit;
+    if (ei + 10 < s.length) t.after10Pct = ((s.candles[ei + 10].close - px) / px) * 100;
+    if (ei + 20 < s.length) t.after20Pct = ((s.candles[ei + 20].close - px) / px) * 100;
   }
   return summarise(name, trades, startCash, cash, maxDd, costsUsd, recentFrom, timeline.filter((t) => t >= fromTime));
 }
@@ -503,6 +523,31 @@ export interface Combo {
   totalWinRate: number;
 }
 
+export interface ExitVariant {
+  name: string;
+  targetMult: number | null; // null = current setting (with caps); 0 = no target
+  trailMult: number;
+  startMult: number;
+  uncapped: boolean;
+  reentry: boolean;
+  tune: Lite;
+  check: Lite;
+  totalPnl: number;
+  trades: number;
+}
+
+export interface ExitStudy {
+  variants: ExitVariant[];
+  baseline: ExitVariant;
+  best: ExitVariant | null; // best on the tuning period
+  winnersByExit: { reason: string; count: number; avgPct: number }[]; // current exits, winning trades only
+  afterSale: { label: string; count: number; after10: number; after20: number }[]; // what coins did after the bot sold
+  targetEffect: { label: string; avgTune: number; avgCheck: number }[]; // averaged over the trailing/re-entry variations
+  reentryEffect: { avgWith: number; avgWithout: number; reentryTrades: number };
+  passes: boolean;
+  suggested: Record<string, string> | null;
+}
+
 export interface CoinCost extends BacktestCosts {
   measured: boolean; // from a live on-chain quote, rather than the default assumption
   tradable: boolean; // can the bot actually trade it on its chain
@@ -525,6 +570,7 @@ export interface BacktestReport {
   bestSingle: Combo | null; // best single combination on the tuning period (the old way of choosing)
   pickTradable: { tune: Lite; check: Lite } | null; // wide runs: the pick on the bot's own coins only
   sizes: SizeRun[]; // the pick over the whole period at different trade sizes
+  exits: ExitStudy | null; // are we selling too early? the pick with different exits, plus re-entry
   families: Family[];
   pickByCoin: Record<string, { trades: number; pnlUsd: number }>;
   checks: { label: string; pass: boolean; detail: string; info?: boolean }[];
@@ -768,6 +814,90 @@ export async function runBacktest(
       });
     }
   }
+  // Exit study: the pick, one position at a time on the bot's own coins, with different exits and with re-entry
+  let exits: ExitStudy | null = null;
+  if (pick) {
+    await progress?.("Testing exits and re-entry…");
+    const base = cfgFor(pick.interval, pick.entryStyle, pick.regimeFilter, pick.sentimentFilter, pick.exitMode);
+    const ser = ownSeries(pick.interval).size ? ownSeries(pick.interval) : byInterval.get(pick.interval)!;
+    const run = async (c: Config, reentry: boolean, from: number, to: number) =>
+      simulate("", ser, c, costFn, startCash, tuneTo, { fromTime: from, toTime: to, maxPositions: 1, reentry });
+    const variant = async (targetMult: number | null, trailMult: number, startMult: number, reentry: boolean): Promise<ExitVariant> => {
+      const c: Config =
+        targetMult === null
+          ? base
+          : { ...base, exitMode: "atr", atrTargetMult: targetMult, atrTrailMult: trailMult, atrTrailStartMult: startMult, uncappedExits: true };
+      const tune = lite(await run(c, reentry, start, tuneTo));
+      const check = lite(await run(c, reentry, tuneTo, end));
+      const tName = targetMult === null ? "current exits" : targetMult === 0 ? "no target" : `target ${targetMult}×`;
+      return {
+        name: `${tName}${targetMult === null ? "" : ` · trail ${trailMult}× from ${startMult}×`}${reentry ? " · re-entry" : ""}`,
+        targetMult,
+        trailMult,
+        startMult,
+        uncapped: targetMult !== null,
+        reentry,
+        tune,
+        check,
+        totalPnl: tune.pnlUsd + check.pnlUsd,
+        trades: tune.trades + check.trades,
+      };
+    };
+    const variants: ExitVariant[] = [await variant(null, cfg.atrTrailMult, cfg.atrTrailStartMult, false), await variant(null, cfg.atrTrailMult, cfg.atrTrailStartMult, true)];
+    for (const t of [4, 6, 8, 0]) for (const tr of [2, 3]) for (const st of [2, 3]) for (const re of [false, true]) variants.push(await variant(t, tr, st, re));
+    const baseline = variants[0];
+    const okTrades = variants.filter((v) => v.tune.trades >= 8);
+    const bestV = okTrades.length ? okTrades.reduce((a, b) => (b.tune.pnlUsd > a.tune.pnlUsd ? b : a)) : null;
+    // Current exits over the whole period: how the winners exited, and what the coins did after each sale
+    const full = await run(base, false, start, end);
+    const reasons = new Map<string, number[]>();
+    for (const t of full.list.filter((x) => x.pnlUsd > 0)) reasons.set(t.reason, [...(reasons.get(t.reason) ?? []), t.pnlPct]);
+    const winnersByExit = [...reasons.entries()].map(([reason, xs]) => ({ reason, count: xs.length, avgPct: mean(xs) })).sort((a, b) => b.count - a.count);
+    const after = (label: string, ts: BtTrade[]) => {
+      const a10 = ts.map((t) => t.after10Pct).filter((x): x is number => x !== undefined);
+      const a20 = ts.map((t) => t.after20Pct).filter((x): x is number => x !== undefined);
+      return { label, count: ts.length, after10: mean(a10), after20: mean(a20) };
+    };
+    const sold = full.list.filter((t) => t.reason !== "end of test");
+    const afterSale = [
+      after("all sales", sold),
+      ...[...new Set(sold.map((t) => t.reason))].map((r) => after(r, sold.filter((t) => t.reason === r))),
+    ].filter((x) => x.count > 0);
+    const graded = variants.slice(2);
+    const targetEffect = [
+      { label: "current (capped)", avgTune: mean(variants.slice(0, 2).map((v) => v.tune.pnlUsd)), avgCheck: mean(variants.slice(0, 2).map((v) => v.check.pnlUsd)) },
+      ...[4, 6, 8, 0].map((t) => {
+        const xs = graded.filter((v) => v.targetMult === t);
+        return { label: t === 0 ? "no target" : `target ${t}×`, avgTune: mean(xs.map((v) => v.tune.pnlUsd)), avgCheck: mean(xs.map((v) => v.check.pnlUsd)) };
+      }),
+    ];
+    const withR = variants.filter((v) => v.reentry), without = variants.filter((v) => !v.reentry);
+    const reentryTrades = (await run(base, true, start, end)).bySetup.reentry?.trades ?? 0;
+    const passes =
+      !!bestV && bestV !== baseline && bestV.tune.pnlUsd > baseline.tune.pnlUsd && bestV.check.pnlUsd > baseline.check.pnlUsd && bestV.check.pnlUsd > 0;
+    exits = {
+      variants,
+      baseline,
+      best: bestV,
+      winnersByExit,
+      afterSale,
+      targetEffect,
+      reentryEffect: { avgWith: mean(withR.map((v) => v.totalPnl)), avgWithout: mean(without.map((v) => v.totalPnl)), reentryTrades },
+      passes,
+      suggested:
+        passes && bestV && bestV.targetMult !== null
+          ? {
+              ATR_TARGET_MULT: String(bestV.targetMult),
+              ATR_TRAIL_MULT: String(bestV.trailMult),
+              ATR_TRAIL_START_MULT: String(bestV.startMult),
+              UNCAPPED_EXITS: "true",
+              ...(bestV.reentry ? { REENTRY: "lab only for now: ask Claude to add re-entry to the live bot" } : {}),
+            }
+          : passes && bestV?.reentry
+            ? { REENTRY: "lab only for now: ask Claude to add re-entry to the live bot" }
+            : null,
+    };
+  }
   const differsByOne = (x: Combo) =>
     pick &&
     x !== pick &&
@@ -821,6 +951,7 @@ export async function runBacktest(
     bestSingle,
     pickTradable,
     sizes,
+    exits,
     families,
     pickByCoin,
     checks,
@@ -892,6 +1023,38 @@ export function formatReport(r: BacktestReport): string {
     idle ? `(${idle} combinations made no trades)` : "",
   );
   return lines.filter((l) => l !== "").join("\n").replace(/\nReadiness:/, "\n\nReadiness:").replace(/\nTop 6/, "\n\nTop 6");
+}
+
+export function formatExitStudy(r: BacktestReport): string {
+  const e = r.exits;
+  if (!e) return "";
+  const money = (n: number) => `${n >= 0 ? "+" : "−"}$${Math.abs(n).toFixed(2)}`;
+  const pc = (n: number) => (Number.isFinite(n) ? `${n >= 0 ? "+" : ""}${n.toFixed(1)}%` : "?");
+  const v = (x: ExitVariant) => `${x.name}: ${money(x.tune.pnlUsd)} tuning, ${money(x.check.pnlUsd)} unseen, ${x.trades} trades, avg win +${((x.tune.avgWinPct * x.tune.trades + x.check.avgWinPct * x.check.trades) / Math.max(1, x.trades)).toFixed(1)}%`;
+  const top = [...e.variants].sort((a, b) => b.tune.pnlUsd - a.tune.pnlUsd).slice(0, 5);
+  const lines = [
+    `🚪 Exit study: is the bot selling too early? (pick, 1 position${r.wide ? ", bot's coins only" : ""}, ${e.variants.length} exit variations)`,
+    "",
+    "How winners exited with the current settings:",
+    ...e.winnersByExit.map((w) => `• ${w.reason}: ${w.count} (avg ${pc(w.avgPct)})`),
+    "",
+    "What the coin did after each sale (10 / 20 candles later; positive = sold too early):",
+    ...e.afterSale.map((a) => `• ${a.label} (${a.count}): ${pc(a.after10)} / ${pc(a.after20)}`),
+    "",
+    "Profit target (average over the trailing/re-entry variations, tuning · unseen):",
+    ...e.targetEffect.map((t) => `• ${t.label}: ${money(t.avgTune)} · ${money(t.avgCheck)}`),
+    "",
+    `Re-entry: average ${money(e.reentryEffect.avgWith)} with vs ${money(e.reentryEffect.avgWithout)} without (${e.reentryEffect.reentryTrades} re-entries over the year with current exits)`,
+    "",
+    `Baseline: ${v(e.baseline)}`,
+    "Best 5 on the tuning period:",
+    ...top.map((x) => `${x.check.pnlUsd > 0 ? "🟢" : "🔴"} ${v(x)}`),
+    "",
+    e.passes && e.best
+      ? `→ ${e.best.name} beats the current exits in both periods.${e.suggested ? ` To use it, set: ${Object.entries(e.suggested).map(([k, val]) => `${k}=${val}`).join(", ")}` : ""}`
+      : "→ No exit change beats the current settings in both periods. Keep the current exits.",
+  ];
+  return lines.join("\n");
 }
 
 const r1 = (n: number) => (Number.isFinite(n) ? n : Infinity);

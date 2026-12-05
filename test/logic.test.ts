@@ -7,7 +7,7 @@ process.env.TRADING_MODE = "paper";
 import assert from "node:assert/strict";
 import { loadConfig } from "../src/config.js";
 import { buildSnapshot, type Candle } from "../src/market.js";
-import { checkTriggers } from "../src/triggers.js";
+import { checkTriggers, exitLevels, isReentry } from "../src/triggers.js";
 import { decide } from "../src/policy.js";
 import { checkRisk, recordClose } from "../src/risk.js";
 import type { BotState } from "../src/state.js";
@@ -219,6 +219,27 @@ t("calibration report buckets answers and scores them", () => {
   const r = calibrationReport(`${dir}/j.jsonl`, `${dir}/p.jsonl`, 15);
   assert.match(r, /buying_pressure_building\s+\(20 answers/);
   assert.match(r, /said 80-100%: came true 80% \(20\)/);
+});
+
+t("exit levels: caps by default, lifted with UNCAPPED_EXITS, no target with ATR_TARGET_MULT=0", () => {
+  const snap = { atr_14_pct: 10 } as any; // a very volatile coin: 10% average daily move
+  const atr = { ...cfg, exitMode: "atr" as const, atrStopMult: 2, atrTargetMult: 4, atrTrailMult: 2, atrTrailStartMult: 3 };
+  const capped = exitLevels({ ...atr, uncappedExits: false }, snap);
+  assert.deepEqual([capped.stopLossPct, capped.takeProfitPct, capped.trailingStopPct, capped.trailingStartPct], [8, 25, 8, 15]);
+  const open = exitLevels({ ...atr, uncappedExits: true }, snap);
+  assert.deepEqual([open.stopLossPct, open.takeProfitPct, open.trailingStopPct, open.trailingStartPct], [8, 40, 20, 30], "stop stays capped at 8%");
+  assert.equal(exitLevels({ ...atr, atrTargetMult: 0 }, snap).takeProfitPct, 10_000);
+});
+
+t("re-entry: only after a recent sale, in a bullish trend, above the old peak, with filters clear", () => {
+  const snap = { ema_stack: "bullish", price: 110, rsi_14: 60, atr_percentile_before_bar: 50, btc_daily_uptrend: true } as any;
+  const c = { ...cfg, regimeFilter: true, marketFilter: false, sentimentFilter: false };
+  assert.equal(isReentry(snap, c, { peak: 105, barsAgo: 5 }), true);
+  assert.equal(isReentry(snap, c, { peak: 115, barsAgo: 5 }), false, "below the old peak");
+  assert.equal(isReentry(snap, c, { peak: 105, barsAgo: 25 }), false, "too long ago");
+  assert.equal(isReentry(snap, c, undefined), false, "no recent sale");
+  assert.equal(isReentry({ ...snap, btc_daily_uptrend: false }, c, { peak: 105, barsAgo: 5 }), false, "bear-market switch still applies");
+  assert.equal(isReentry({ ...snap, ema_stack: "mixed" }, c, { peak: 105, barsAgo: 5 }), false);
 });
 
 console.log(`\nAll ${passed} tests passed`);

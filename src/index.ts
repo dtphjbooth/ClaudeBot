@@ -3,7 +3,7 @@
 // One position at a time across all coins (Kiyoro): while holding, the scan for new buys doesn't run.
 import { loadConfig, type Asset } from "./config.js";
 import { fetchCandles, buildSnapshot, uptrend1h, uptrendDaily, fetchFearGreed, fetchLivePrices, type Snapshot } from "./market.js";
-import { checkTriggers, nearMiss, exitLevels, type Trigger } from "./triggers.js";
+import { checkTriggers, nearMiss, exitLevels, costReferencePct, type Trigger } from "./triggers.js";
 import { Judge, type Verdict } from "./judge.js";
 import { decide } from "./policy.js";
 import { checkRisk, recordClose } from "./risk.js";
@@ -14,7 +14,7 @@ import { calibrationReport } from "./calibration.js";
 import { startDashboard } from "./dashboard.js";
 import { Discovery } from "./discovery.js";
 import { reconcile } from "./reconcile.js";
-import { runBacktest, formatReport, type BacktestReport } from "./backtest.js";
+import { runBacktest, formatReport, formatExitStudy, type BacktestReport } from "./backtest.js";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -201,6 +201,7 @@ async function startBacktest(days: number, wide: boolean, capital?: number) {
     fs.writeFileSync(backtestFile, JSON.stringify(report));
     store.journal({ event: "backtest", days, wide, passed: report.passed, pick: report.pick?.name });
     await tg.send(formatReport(report) + (skipped.length ? `\n\n⚠️ Left out (no working swap route to price them): ${skipped.join(", ")}` : ""));
+    if (report.exits) await tg.send(formatExitStudy(report));
   } catch (e) {
     await tg.send(`❌ Backtest failed: ${(e as Error).message}`);
   } finally {
@@ -301,7 +302,7 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
       const capArg = parts.find((x) => x.startsWith("capital="));
       const capital = capArg ? Math.min(Math.max(Number(capArg.split("=")[1]) || 0, 50), 1_000_000) : undefined;
       void startBacktest(days, wide, capital || undefined);
-      return `📊 Strategy lab v4 started: ${days} days, $${capital ?? cfg.paperStartUsd} start, ${activeAssets.length} coins${wide ? " + the 30 most traded Binance coins (research)" : ""}. Testing 4-hour and daily candles × trend vs pullback vs both × bear-market switch × sentiment × fixed vs volatility exits × 1 vs 3 positions (96 combinations, chosen by family), then the pick at 25%, 50% and 100% trade sizes, with real per-coin costs and a buy-and-hold comparison. Takes several minutes${wide ? " (longer for wide)" : ""}; results will arrive here and on the dashboard.`;
+      return `📊 Strategy lab v4 started: ${days} days, $${capital ?? cfg.paperStartUsd} start, ${activeAssets.length} coins${wide ? " + the 30 most traded Binance coins (research)" : ""}. Testing 4-hour and daily candles × trend vs pullback vs both × bear-market switch × sentiment × fixed vs volatility exits × 1 vs 3 positions (96 combinations, chosen by family), then the pick at 25%, 50% and 100% trade sizes and with 34 exit/re-entry variations (a second message), with real per-coin costs and a buy-and-hold comparison. Takes several minutes${wide ? " (longer for wide)" : ""}; results will arrive here and on the dashboard.`;
     }
     case "/adopt": {
       if (cfg.mode !== "live") return "/adopt is for live mode (paper holdings are always tracked).";
@@ -409,7 +410,7 @@ async function trade(
         trailingStartPct: cfg.discoveryTrailingStartPct,
       }
     : exitLevels(cfg, snap);
-  const targetPct = levels.takeProfitPct;
+  const targetPct = costReferencePct(levels.takeProfitPct);
   const amountIn =
     side === "buy" ? Math.min(tradeCap, cfg.maxPositionUsd, bal.quote * 0.98) : Math.min(st.position?.baseAmount ?? bal.base, bal.base);
   if (amountIn <= 0) {
