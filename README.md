@@ -57,6 +57,8 @@ Rejected coins are **benched by reason**: honeypots, high taxes and dangerous co
 
 Discovery is **on by default in paper mode and off by default in live mode**. Set `TOKEN_MODE=discover` to use it live.
 
+**Not held back by bitcoin:** discovered coins (all three lanes) buy on their own signals even while the bear-market switch blocks the main coins (`DISCOVERY_IGNORE_BEAR_SWITCH=true`). `/status` and the dashboard show a **scorecard per lane** (main, trending, new, movers) so you can see which parts actually make money.
+
 **Its own slot:** discovered coins use `DISCOVERY_MAX_POSITIONS` (default 1) on top of `MAX_POSITIONS`, so a discovery trade never blocks the main strategy.
 
 **Trend lane** (`DISCOVERY_TREND`): big, long-established BNB Chain coins that aren't on your list ($1M+ liquidity, $300k+ daily volume, pools 130+ days old). They pass the same contract and sell checks, then get **daily candles and the main strategy's own rules** (bear-market switch, trend entry, volatility exits). These coins can't be lab-tested (no Binance history), so each trade is **half a normal share**. Shown as 🔭 TRENDING COIN.

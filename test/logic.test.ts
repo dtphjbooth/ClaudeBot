@@ -308,4 +308,16 @@ t("deposits and withdrawals are spotted (trades aren't mistaken for them)", () =
   assert.equal(cashGapAfterTrade(500, -95, 605), 200, "a $200 deposit landed during the trade");
 });
 
+t("scorecard per lane: main coins and each discovery lane counted separately", () => {
+  const dir = fsT.mkdtempSync(pathT.join(osT.tmpdir(), "state-"));
+  const store = new Store(dir, 200, true);
+  const fill = (asset: string, lane: string | undefined, pnlUsd: number) => fsT.appendFileSync(store.tradesFile, JSON.stringify({ event: "fill", side: "sell", asset, lane, pnlUsd }) + "\n");
+  fill("ETH", "main", 5); fill("ZEC", "main", -2); fill("TAO·1a2b", "trend", 8); fill("PEPE·9f9f", "new", -1); fill("OLD·0000", undefined, -0.5);
+  const by = store.totalsByLane();
+  assert.deepEqual(by.main, { pnl: 3, trades: 2, wins: 1 });
+  assert.deepEqual(by.trend, { pnl: 8, trades: 1, wins: 1 });
+  assert.equal(by.new.trades, 1);
+  assert.equal(by["discovery (older)"].trades, 1, "trades from before lanes were recorded");
+});
+
 console.log(`\nAll ${passed} tests passed`);

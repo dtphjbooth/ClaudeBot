@@ -6,6 +6,7 @@ import path from "node:path";
 export interface Position {
   asset: string; // ETH, BTC, SOL...
   setup?: "trend" | "dip" | "test" | "adopted" | "pullback"; // which signal opened it ("adopted" = found in the wallet, managed by stops only)
+  lane?: Lane; // which part of the bot bought it, for the per-lane scorecard
   assetInfo?: import("./config.js").Asset; // full coin details (needed to sell a discovered coin after a restart)
   takeProfitPct?: number; // exit levels fixed at entry (discovered coins use wider ones)
   stopLossPct?: number;
@@ -17,6 +18,8 @@ export interface Position {
   costUsd: number;
   openedAt: string;
 }
+
+export type Lane = "main" | "trend" | "new" | "mover";
 
 export interface BotState {
   positions: Position[]; // up to MAX_POSITIONS coins at once, at most one position per coin
@@ -120,6 +123,20 @@ export class Store {
     if (Date.now() - this.lastMark < 60_000) return;
     this.lastMark = Date.now();
     fs.appendFileSync(this.pricesFile, JSON.stringify({ t: Date.now(), p: prices }) + "\n");
+  }
+
+  // Scorecard per lane: closed trades, P&L and wins for the main coins and each discovery lane
+  totalsByLane() {
+    const out: Record<string, { pnl: number; trades: number; wins: number }> = {};
+    for (const t of this.readTail(this.tradesFile, 5_000_000)) {
+      if (t.side !== "sell" || typeof t.pnlUsd !== "number") continue;
+      const k = t.lane ?? (String(t.asset ?? "").includes("·") ? "discovery (older)" : "main");
+      const r = (out[k] ??= { pnl: 0, trades: 0, wins: 0 });
+      r.pnl += t.pnlUsd;
+      r.trades++;
+      if (t.pnlUsd > 0) r.wins++;
+    }
+    return out;
   }
 
   // Totals across every closed trade in the log (not just today)

@@ -8,7 +8,7 @@ import { Judge, type Verdict } from "./judge.js";
 import { decide } from "./policy.js";
 import { checkRisk, recordClose, dailyLimitUsd } from "./risk.js";
 import { Executor } from "./executor.js";
-import { Store } from "./state.js";
+import { Store, type Lane } from "./state.js";
 import { Telegram } from "./telegram.js";
 import { calibrationReport } from "./calibration.js";
 import { startDashboard } from "./dashboard.js";
@@ -423,9 +423,15 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
             })()
           : "",
         `Total since ${since}: P&L ${tot.pnl >= 0 ? "+" : "−"}$${Math.abs(tot.pnl).toFixed(2)} over ${tot.trades} closed trades${tot.trades ? ` (${Math.round((tot.wins / tot.trades) * 100)}% won)` : ""}`,
+        (() => {
+          const by = store.totalsByLane();
+          const names: Record<string, string> = { main: "main coins", trend: "🔭 trending", new: "🆕 new coins", mover: "📈 movers" };
+          const parts = Object.entries(by).map(([k, v]) => `${names[k] ?? k} ${v.pnl >= 0 ? "+" : "−"}$${Math.abs(v.pnl).toFixed(2)} (${v.trades}, ${Math.round((v.wins / v.trades) * 100)}% won)`);
+          return parts.length ? `By lane: ${parts.join(" · ")}` : "";
+        })(),
         `Today: P&L $${st.realizedPnlTodayUsd.toFixed(2)}, ${st.tradesToday} trades · daily loss limit $${dailyLimitUsd(st, cfg).toFixed(2)}${cfg.dailyLossLimitPct > 0 ? ` (${cfg.dailyLossLimitPct}% of the account at the start of the day)` : ""}`,
         `Paused: ${st.paused} | Halted: ${st.haltedReason ?? "no"} | Kill switch: ${cfg.killSwitch}`,
-        `Bear-market switch: BTC daily ${lastSentiment.btcDailyUp === undefined ? "?" : lastSentiment.btcDailyUp ? "above 50-day avg (buying allowed)" : "below 50-day avg (no buying)"}${cfg.regimeFilter ? "" : " [switch off]"} · candles ${cfg.candleInterval}`,
+        `Bear-market switch: BTC daily ${lastSentiment.btcDailyUp === undefined ? "?" : lastSentiment.btcDailyUp ? "above 50-day avg (buying allowed)" : `below 50-day avg (no buying${discovery && cfg.discoveryIgnoreBearSwitch ? " of main coins; discovery still buys" : ""})`}${cfg.regimeFilter ? "" : " [switch off]"} · candles ${cfg.candleInterval}`,
         `Sentiment: Fear & Greed ${lastSentiment.fearGreed ?? "?"} (alternative.me) · ${lastSentiment.breadthPct ?? "?"}% of coins in 1h uptrends · BTC 1h ${lastSentiment.btcUp === undefined ? "?" : lastSentiment.btcUp ? "up" : "down"}`,
         `Model pin: ${st.pinnedModel ?? "not set yet"}`,
         scout ? `Scout: ${scout.fresh()?.marketMood ?? scout.lastNote} (/news)` : "",
@@ -623,10 +629,12 @@ async function trade(
     }
   }
 
+  const lane: Lane = side === "buy" ? (asset.discovered ? (discovery?.factsFor(asset.name)?.lane ?? (daily ? "trend" : "new")) : "main") : (store.positionFor(asset.name)?.lane ?? (asset.discovered ? (daily ? "trend" : "new") : "main"));
   if (side === "buy") {
     st.positions.push({
       asset: asset.name,
       setup,
+      lane,
       assetInfo: asset,
       ...levels, // exit levels fixed at entry
       entryPrice: fill.price,
@@ -638,11 +646,11 @@ async function trade(
     st.lastTradeAt = Date.now();
     st.tradesToday += 1;
     store.save();
-    store.journal({ event: "fill", asset: asset.name, side, ...fill, why });
+    store.journal({ event: "fill", asset: asset.name, side, lane, ...fill, why });
     await tg.send(`✅ Bought ${fill.baseDelta.toPrecision(6)} ${asset.name} @ $${fill.price.toPrecision(6)} (${cfg.mode})${fill.txHash ? `\ntx: ${fill.txHash}` : ""}`);
   } else {
     const { pnl, halted } = closePosition(asset.name, fill);
-    store.journal({ event: "fill", asset: asset.name, side, ...fill, pnlUsd: pnl, why });
+    store.journal({ event: "fill", asset: asset.name, side, lane, ...fill, pnlUsd: pnl, why });
     if (asset.discovered) discovery?.remove(asset.name, "already traded", 6);
     await tg.send(`🔴 Sold ${asset.name} @ $${fill.price.toPrecision(6)} (${cfg.mode}) | P&L $${pnl.toFixed(2)}\nWhy: ${why}${fill.txHash ? `\ntx: ${fill.txHash}` : ""}`);
     if (halted) await tg.send(`🛑 Buying halted: ${halted}. Send /clearhalt to resume.`);
@@ -662,8 +670,9 @@ async function emergencyExit(coin: string, reason: string) {
     const q = await exec.quote(asset, "sell", amount, nativeUsd || 1);
     if (nativeUsd && q.gasUsd > cfg.maxGasUsd * 3) throw new Error(`gas too high even for an emergency ($${q.gasUsd.toFixed(2)})`);
     const fill = await exec.execute(q, st);
+    const lane = pos.lane ?? (asset.discovered ? "new" : "main");
     const { pnl } = closePosition(asset.name, fill);
-    store.journal({ event: "fill", asset: asset.name, side: "sell", ...fill, pnlUsd: pnl, why: `emergency exit: ${reason}` });
+    store.journal({ event: "fill", asset: asset.name, side: "sell", lane, ...fill, pnlUsd: pnl, why: `emergency exit: ${reason}` });
     await tg.send(`🚨 Emergency sell of ${asset.name} @ $${fill.price.toPrecision(6)}: ${reason}. P&L $${pnl.toFixed(2)}`);
   } catch (e) {
     store.journal({ event: "error", where: "emergency_exit", error: (e as Error).message });
@@ -916,7 +925,9 @@ async function tick() {
   const candidates: { asset: Asset; snap: Snapshot; trigger: Trigger; score: number }[] = [];
   for (const asset of scanList) {
     const snap = snapByFeed[asset.feedSymbol];
-    const trigger = checkTriggers(snap, null, cfg, { allowDip: !asset.discovered }); // no dip-buying unknown coins
+    // Discovered coins can ignore the bear-market switch (DISCOVERY_IGNORE_BEAR_SWITCH); the main coins keep it
+    const rules = asset.discovered && cfg.discoveryIgnoreBearSwitch ? { ...cfg, regimeFilter: false } : cfg;
+    const trigger = checkTriggers(snap, null, rules, { allowDip: !asset.discovered }); // no dip-buying unknown coins
     if (trigger.kind !== "entry_candidate") continue;
     if (Date.now() - (st.lastAiCallAt[asset.name] ?? 0) < cfg.aiCooldownSec * 1000) continue; // asked recently
     if (lastAiCandle[asset.name] === snap.time) continue; // already asked about this candle

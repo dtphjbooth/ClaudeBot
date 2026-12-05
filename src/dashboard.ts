@@ -119,6 +119,7 @@ async function buildData(cfg: Config, store: Store, live: LiveView) {
     tradesToday: st.tradesToday,
     totalPnl: +cum.toFixed(2),
     closedTrades: sells.length,
+    byLane: store.totalsByLane(),
     winRate: sells.length ? wins / sells.length : null,
     positions,
     maxPositions: cfg.maxPositions,
@@ -209,6 +210,7 @@ function render(d) {
         : ["Cash", usd(d.cash), "", ""];
     })(),
     ["Total realised P&L", signed(d.totalPnl), cls(d.totalPnl), d.closedTrades + " closed trades since " + new Date(d.startedAt).toLocaleDateString([], { day: "numeric", month: "short" })],
+    ["By lane", Object.keys(d.byLane || {}).length ? "" : "–", "", Object.entries(d.byLane || {}).map(([k, v]) => ({ main: "main coins", trend: "🔭 trending", new: "🆕 new", mover: "📈 movers" }[k] || esc(k)) + ' <span class="' + cls(v.pnl) + '">' + signed(v.pnl) + '</span> (' + v.trades + ')').join("<br>") || "no closed trades yet"],
     ["Today", signed(d.todayPnl), cls(d.todayPnl), d.tradesToday + " trades · limit −" + usd(d.limits.dailyLossLimitUsd, 0)],
     ["Win rate", d.winRate == null ? "–" : Math.round(d.winRate * 100) + "%", "", "target +" + d.limits.takeProfitPct + "% · stop −" + d.limits.stopLossPct + "%"],
     ["Positions", ps.length ? ps.length + " of " + d.maxPositions : "Flat", "", ps.length ? ps.map((p) => esc(p.asset) + " @ $" + price(p.entryPrice) + (p.unrealised != null ? ' <span class="' + cls(p.unrealised) + '">' + signed(p.unrealised) + '</span>' : "")).join("<br>") : "up to " + d.maxPositions + " coins · " + d.reservePct + "% kept in USDT"],

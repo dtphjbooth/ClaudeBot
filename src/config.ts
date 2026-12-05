@@ -261,6 +261,9 @@ export function loadConfig() {
     discoveryMaxChecksPerRefresh: num("DISCOVERY_MAX_CHECKS_PER_REFRESH", 4),
     // Discovered coins get their own slot(s), on top of MAX_POSITIONS, so they never block the main strategy
     discoveryMaxPositions: num("DISCOVERY_MAX_POSITIONS", 1),
+    // Discovered coins (trending, new, movers) buy on their own signals even while bitcoin is below its 50-day average.
+    // The main coins keep the bear-market switch (REGIME_FILTER), which the lab supports.
+    discoveryIgnoreBearSwitch: bool("DISCOVERY_IGNORE_BEAR_SWITCH", true),
     // TREND lane: established BNB Chain coins outside your list that start a DAILY trend (same rules as the main coins).
     // Not lab-tested (no history for these coins), so trades are a fraction of a normal share.
     discoveryTrend: bool("DISCOVERY_TREND", true),
