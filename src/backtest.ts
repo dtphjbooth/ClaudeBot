@@ -776,11 +776,15 @@ export async function runBacktest(
   const minTune = 15;
   const eligible = combos.filter((x) => x.tune.trades >= minTune);
   const bestSingle = eligible.length ? eligible.reduce((a, b) => (b.tune.pnlUsd > a.tune.pnlUsd ? b : a)) : null;
+  // Every family that traded is ranked, even one with few trades: a strong family is never skipped for a weaker one
+  // just because it trades rarely. Low trade counts are caught by the "enough trades" check instead.
   const famRank = families
-    .filter((f) => eligible.some((x) => famKey(x) === f.name))
+    .filter((f) => combos.some((x) => famKey(x) === f.name && x.tune.trades > 0))
     .sort((a, b) => b.tuneProfitable / b.total - a.tuneProfitable / a.total || b.avgTunePnl - a.avgTunePnl);
   const pickFamily = famRank[0] ?? null;
-  const pick = pickFamily ? eligible.filter((x) => famKey(x) === pickFamily.name).reduce((a, b) => (b.tune.pnlUsd > a.tune.pnlUsd ? b : a)) : null;
+  const members = pickFamily ? combos.filter((x) => famKey(x) === pickFamily.name && x.tune.trades > 0) : [];
+  const pool = members.some((x) => x.tune.trades >= minTune) ? members.filter((x) => x.tune.trades >= minTune) : members;
+  const pick = pool.length ? pool.reduce((a, b) => (b.tune.pnlUsd > a.tune.pnlUsd ? b : a)) : null;
 
   // The bot's own coins only (matters for wide runs, where research coins can flatter the numbers)
   const tradableSet = new Set([...universe.entries()].filter(([, u]) => u.tradable).map(([k]) => k));
@@ -908,7 +912,7 @@ export async function runBacktest(
   const money = (n: number) => `${n >= 0 ? "+" : "−"}$${Math.abs(n).toFixed(2)}`;
   const checks: BacktestReport["checks"] = pick
     ? [
-        { label: "Enough trades (30+ in total)", pass: pick.totalTrades >= 30, detail: `${pick.totalTrades} trades` },
+        { label: "Enough trades (30+ in total)", pass: pick.totalTrades >= 30, detail: `${pick.totalTrades} trades${pick.tune.trades < minTune ? ` (only ${pick.tune.trades} in the tuning period)` : ""}` },
         { label: "Profitable in the tuning period", pass: pick.tune.pnlUsd > 0, detail: `${money(pick.tune.pnlUsd)} over ${pick.tune.trades} trades` },
         { label: "Profitable on the unseen last third", pass: pick.check.pnlUsd > 0 && pick.check.trades >= 8, detail: `${money(pick.check.pnlUsd)} over ${pick.check.trades} trades` },
         { label: "Nearby combinations mostly profitable", pass: neighbours.length > 0 && goodN >= Math.ceil(neighbours.length / 2), detail: `${goodN} of ${neighbours.length}` },

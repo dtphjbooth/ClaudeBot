@@ -40,7 +40,7 @@ if (r.pick) {
   const fam = r.pickFamily!;
   assert.ok(r.pick.name.startsWith(fam.name.split(" · ").slice(0, 2).join(" · ")), "pick comes from the chosen family");
   const famOf = (c: (typeof r.combos)[number]) => { const x = c.name.split(" · "); return `${x[0]} · ${x[1]} · ${x[4]}`; };
-  const live = r.families.filter((f) => r.combos.some((c) => c.tune.trades >= 15 && famOf(c) === f.name));
+  const live = r.families.filter((f) => r.combos.some((c) => c.tune.trades > 0 && famOf(c) === f.name));
   assert.equal(famOf(r.pick), fam.name, "pick belongs to its family");
   assert.ok(live.every((f) => f.tuneProfitable / f.total <= fam.tuneProfitable / fam.total), "chosen family has the most profitable variations");
   assert.equal(r.sizes.length, 3, "1, 2 and 3 coins at once");
