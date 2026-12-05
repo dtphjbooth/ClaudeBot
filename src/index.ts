@@ -2,7 +2,7 @@
 // Every POLL_SEC: code scans every coin -> triggers -> best candidate goes to the AI -> policy -> risk -> (approval) -> execute -> journal.
 // One position at a time across all coins (Kiyoro): while holding, the scan for new buys doesn't run.
 import { loadConfig, type Asset } from "./config.js";
-import { fetchCandles, buildSnapshot, uptrend1h, type Snapshot } from "./market.js";
+import { fetchCandles, buildSnapshot, uptrend1h, fetchFearGreed, type Snapshot } from "./market.js";
 import { checkTriggers, nearMiss, exitLevels, type Trigger } from "./triggers.js";
 import { Judge, type Verdict } from "./judge.js";
 import { decide } from "./policy.js";
@@ -61,6 +61,19 @@ const lastPrice: Record<string, number> = {};
 let nativeUsd = 0;
 const lastSnaps: Record<string, Snapshot> = {}; // latest snapshot per coin, for /scan and the dashboard
 
+// Sentiment: Fear & Greed Index (alternative.me, daily) refreshed hourly; breadth from the 1h trends below
+let fearGreed: { at: number; v: number | undefined } = { at: 0, v: undefined };
+async function currentFearGreed(): Promise<number | undefined> {
+  if (Date.now() - fearGreed.at < 3_600_000) return fearGreed.v;
+  try {
+    const d = await fetchFearGreed(1);
+    fearGreed = { at: Date.now(), v: d[d.length - 1]?.v };
+  } catch {
+    fearGreed.at = Date.now() - 3_000_000; // retry in ~10 minutes, keep the last value
+  }
+  return fearGreed.v;
+}
+
 // Market filter: 1-hour trend per coin, refreshed every 10 minutes
 const hourlyTrend = new Map<string, { at: number; up: boolean | undefined }>();
 async function trend1h(feed: string): Promise<boolean | undefined> {
@@ -75,6 +88,7 @@ async function trend1h(feed: string): Promise<boolean | undefined> {
   }
 }
 let lastTickAt = 0;
+let lastSentiment: { fearGreed?: number; breadthPct?: number; btcUp?: boolean } = {};
 let lastTickNote = "not run yet";
 let pendingTestBuy: string | null = null; // set by /testbuy, handled on the next check
 let backtestRunning = false;
@@ -134,18 +148,36 @@ const lastBacktest = (): BacktestReport | null => {
   }
 };
 
-async function startBacktest(days: number) {
+async function startBacktest(days: number, wide: boolean) {
   backtestRunning = true;
   try {
+    // Real costs: quote a normal-sized buy on-chain for each coin (pool fees along the route, price impact, gas)
+    const measuredCosts: Record<string, { feePct: number; slippagePct: number; gasUsd: number }> = {};
+    for (const a of activeAssets) {
+      try {
+        const q = await exec.quote(a, "buy", cfg.maxTradeUsd, nativeUsd || 600);
+        const feed = lastPrice[a.name];
+        const impact = feed ? Math.max(0, (Math.abs(q.price - feed) / feed) * 100 - q.feePct) : cfg.backtestSlippagePct;
+        measuredCosts[a.name] = { feePct: +q.feePct.toFixed(3), slippagePct: +Math.min(impact, 2).toFixed(3), gasUsd: +q.gasUsd.toFixed(3) };
+      } catch {
+        /* falls back to the default assumption */
+      }
+    }
+    let fearGreed: { t: number; v: number }[] = [];
+    try {
+      fearGreed = await fetchFearGreed(0);
+    } catch {
+      /* sentiment combinations will simply never buy */
+    }
     const report = await runBacktest(
       cfg,
       activeAssets,
       days,
       { feePct: cfg.backtestFeePct, slippagePct: cfg.backtestSlippagePct, gasUsd: cfg.backtestGasUsd },
-      (msg) => console.log("backtest:", msg),
+      { progress: (msg) => console.log("backtest:", msg), measuredCosts, wide, fearGreed },
     );
     fs.writeFileSync(backtestFile, JSON.stringify(report));
-    store.journal({ event: "backtest", days, passed: report.passed, pick: report.pick?.name, current: report.current.name, currentPnlUsd: report.current.full.pnlUsd });
+    store.journal({ event: "backtest", days, wide, passed: report.passed, pick: report.pick?.name });
     await tg.send(formatReport(report));
   } catch (e) {
     await tg.send(`❌ Backtest failed: ${(e as Error).message}`);
@@ -222,7 +254,7 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
     }
     case "/testbuy": {
       if (cfg.mode !== "paper") return "/testbuy only works in paper mode.";
-      const coin = (arg ?? "").toUpperCase();
+      const coin = (arg ?? "").split(/\s+/)[0].toUpperCase();
       if (!activeAssets.some((a) => a.name === coin)) return `Usage: /testbuy COIN (one of ${activeAssets.map((a) => a.name).join(", ")})`;
       if (s().position) return `Already holding ${s().position!.asset}. One position at a time.`;
       pendingTestBuy = coin;
@@ -241,14 +273,16 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
     }
     case "/backtest": {
       if (backtestRunning) return "A backtest is already running. Results will arrive here.";
-      const days = Math.min(Math.max(parseInt(arg ?? "60", 10) || 60, 14), 120);
-      void startBacktest(days);
-      return `📊 Strategy lab started: ${days} days, ${activeAssets.length} coins, testing 15-minute and 1-hour candles${days <= 45 ? " (and 1-minute)" : ""}, with and without the market filter, fixed vs volatility exits, quick vs confirmed exits. Takes several minutes; results will arrive here and on the dashboard. Trading carries on as normal.`;
+      const parts = (arg ?? "").toLowerCase().split(/\s+/);
+      const days = Math.min(Math.max(parseInt(parts[0] ?? "", 10) || 90, 21), 365);
+      const wide = parts.includes("wide");
+      void startBacktest(days, wide);
+      return `📊 Strategy lab v2 started: ${days} days, ${activeAssets.length} coins${wide ? " + the 30 most traded Binance coins (research)" : ""}. Testing 15m/1h/4h/daily candles × trend vs pullback entries × trend filter × sentiment filter × fixed vs volatility exits (64 combinations), with real per-coin costs and a buy-and-hold comparison. Takes several minutes${wide ? " (longer for wide)" : ""}; results will arrive here and on the dashboard.`;
     }
     case "/adopt": {
       if (cfg.mode !== "live") return "/adopt is for live mode (paper holdings are always tracked).";
       if (s().position) return `Already managing ${s().position!.asset}. One position at a time: sell or wait for it to close first.`;
-      const coin = (arg ?? "").toUpperCase();
+      const coin = (arg ?? "").split(/\s+/)[0].toUpperCase();
       const asset = activeAssets.find((a) => a.name === coin);
       if (!asset) return `Usage: /adopt COIN (one of ${activeAssets.map((a) => a.name).join(", ")})`;
       const price = lastPrice[coin];
@@ -291,13 +325,14 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
         `Total since ${since}: P&L ${tot.pnl >= 0 ? "+" : "−"}$${Math.abs(tot.pnl).toFixed(2)} over ${tot.trades} closed trades${tot.trades ? ` (${Math.round((tot.wins / tot.trades) * 100)}% won)` : ""}`,
         `Today: P&L $${st.realizedPnlTodayUsd.toFixed(2)}, ${st.tradesToday} trades`,
         `Paused: ${st.paused} | Halted: ${st.haltedReason ?? "no"} | Kill switch: ${cfg.killSwitch}`,
+        `Sentiment: Fear & Greed ${lastSentiment.fearGreed ?? "?"} (alternative.me) · ${lastSentiment.breadthPct ?? "?"}% of coins in 1h uptrends · BTC 1h ${lastSentiment.btcUp === undefined ? "?" : lastSentiment.btcUp ? "up" : "down"}`,
         `Model pin: ${st.pinnedModel ?? "not set yet"}`,
         storageWarning() ?? "",
         prices,
       ].join("\n");
     }
     default:
-      return "Commands: /status /scan /discover /backtest DAYS /testbuy COIN /adopt COIN /stop /resume /clearhalt /calibration /repin";
+      return "Commands: /status /scan /discover /backtest DAYS [wide] /testbuy COIN /adopt COIN /stop /resume /clearhalt /calibration /repin";
   }
 });
 
@@ -336,7 +371,7 @@ async function trade(
   why: string,
   protective: boolean,
   verdict?: Verdict,
-  setup: "trend" | "dip" | "test" = "trend",
+  setup: "trend" | "dip" | "test" | "pullback" = "trend",
 ) {
   const st = s();
   const bal = await exec.balances(st, asset);
@@ -509,13 +544,20 @@ async function tick() {
     else store.journal({ event: "data_error", feed: feedList[i], error: (r.reason as Error).message });
   });
   if (snapByFeed[cfg.chain.nativeFeedSymbol]) nativeUsd = snapByFeed[cfg.chain.nativeFeedSymbol].price;
-  if (cfg.marketFilter) {
-    const btcUp = await trend1h("BTCUSDT");
-    for (const f of Object.keys(snapByFeed)) {
-      snapByFeed[f].btc_1h_uptrend = btcUp;
-      snapByFeed[f].coin_1h_uptrend = await trend1h(f);
-    }
+  // Bigger picture and sentiment: always fetched (cached) so Claude sees them; the filters decide whether they block buys
+  const btcUp = await trend1h("BTCUSDT");
+  const ups: (boolean | undefined)[] = [];
+  for (const a of activeAssets) ups.push(await trend1h(a.feedSymbol));
+  const known = ups.filter((u) => u !== undefined);
+  const breadth = known.length ? Math.round((known.filter(Boolean).length / known.length) * 100) : undefined;
+  const fg = await currentFearGreed();
+  for (const f of Object.keys(snapByFeed)) {
+    snapByFeed[f].btc_1h_uptrend = btcUp;
+    snapByFeed[f].coin_1h_uptrend = await trend1h(f);
+    snapByFeed[f].fear_greed = fg;
+    snapByFeed[f].market_breadth_pct = breadth;
   }
+  lastSentiment = { fearGreed: fg, breadthPct: breadth, btcUp };
   for (const a of activeAssets) {
     const sn = snapByFeed[a.feedSymbol];
     if (sn) {
@@ -616,10 +658,10 @@ async function tick() {
     for (const w of discovery.watch.values()) {
       try {
         const sn = await getSnapshot(w.asset.feedSymbol, 60);
-        if (cfg.marketFilter) {
-          sn.btc_1h_uptrend = await trend1h("BTCUSDT");
-          sn.coin_1h_uptrend = true; // no 1h feed for discovered coins: the bitcoin check still applies
-        }
+        sn.btc_1h_uptrend = lastSentiment.btcUp;
+        sn.coin_1h_uptrend = true; // no 1h feed for discovered coins: the bitcoin check still applies
+        sn.fear_greed = lastSentiment.fearGreed;
+        sn.market_breadth_pct = lastSentiment.breadthPct;
         snapByFeed[w.asset.feedSymbol] = sn;
         lastSnaps[w.asset.name] = sn;
         lastPrice[w.asset.name] = sn.price;
@@ -671,7 +713,7 @@ async function main() {
     prices: () => lastPrice,
     coins: () => activeAssets.map((a) => a.name),
     cash: async () => (await exec.balances(s(), activeAssets[0])).quote,
-    scan: () => ({ rows: scanRows(), lastTickAt, note: lastTickNote }),
+    scan: () => ({ rows: scanRows(), lastTickAt, note: lastTickNote, sentiment: lastSentiment }),
     backtest: () => {
       const r = lastBacktest();
       return { running: backtestRunning, report: r };

@@ -92,6 +92,7 @@ export interface Snapshot {
   ema_55: number;
   ema_stack: "bullish" | "bearish" | "mixed";
   bars_below_ema21: number; // consecutive closed candles (up to 5) closing below the 21-period average
+  touched_ema21_3bars: boolean; // any of the last 3 candles' lows reached the 21-period average (a pullback)
   rsi_14: number;
   atr_14_pct: number; // volatility as % of price
   atr_percentile_100: number; // 0-100, how hot volatility is now vs the last 100 bars
@@ -105,6 +106,10 @@ export interface Snapshot {
   // Bigger-picture direction (set when the market filter is used): close above the 50-period EMA on 1-hour candles
   coin_1h_uptrend?: boolean;
   btc_1h_uptrend?: boolean;
+  // Market sentiment (set when available): Crypto Fear & Greed Index (alternative.me, 0-100, daily)
+  // and breadth = % of the bot's coins above their 1-hour 50-period average
+  fear_greed?: number;
+  market_breadth_pct?: number;
 }
 
 export function buildSnapshot(symbol: string, candles: Candle[]): Snapshot {
@@ -117,6 +122,8 @@ export function buildSnapshot(symbol: string, candles: Candle[]): Snapshot {
   const e21 = e21Series.at(-1)!;
   let below = 0;
   for (let k = closes.length - 1; k >= 0 && below < 5 && closes[k] < e21Series[k]; k--) below++;
+  let touched = false;
+  for (let k = candles.length - 3; k < candles.length; k++) if (candles[k].low <= e21Series[k]) touched = true;
   const e55 = ema(closes, 55).at(-1)!;
   const prev20 = candles.slice(-21, -1); // the 20 bars before the latest
   const high20 = Math.max(...prev20.map((c) => c.high));
@@ -145,6 +152,7 @@ export function buildSnapshot(symbol: string, candles: Candle[]): Snapshot {
     ema_55: round(e55, 4),
     ema_stack: e9 > e21 && e21 > e55 ? "bullish" : e9 < e21 && e21 < e55 ? "bearish" : "mixed",
     bars_below_ema21: below,
+    touched_ema21_3bars: touched,
     rsi_14: round(rsi(closes), 1),
     atr_14_pct: round((curAtr / price) * 100),
     atr_percentile_100: round(atrPctile, 0),
@@ -163,4 +171,12 @@ export function uptrend1h(hourly: Candle[]): boolean | undefined {
   if (hourly.length < 60) return undefined;
   const closes = hourly.map((c) => c.close);
   return closes[closes.length - 1] > ema(closes, 50)[closes.length - 1];
+}
+
+// Crypto Fear & Greed Index by alternative.me (daily). Returns [{t: ms, v: 0-100}], oldest first.
+export async function fetchFearGreed(limit = 0): Promise<{ t: number; v: number }[]> {
+  const res = await fetch(`https://api.alternative.me/fng/?limit=${limit}`, { signal: AbortSignal.timeout(15_000) });
+  if (!res.ok) throw new Error(`Fear & Greed ${res.status}`);
+  const j = (await res.json()) as { data?: { value: string; timestamp: string }[] };
+  return (j.data ?? []).map((d) => ({ t: Number(d.timestamp) * 1000, v: Number(d.value) })).filter((d) => Number.isFinite(d.v)).sort((a, b) => a.t - b.t);
 }

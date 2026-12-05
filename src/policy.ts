@@ -28,7 +28,8 @@ export function decide(trigger: Trigger, verdict: Verdict | null, cfg: Config, o
       return { action: "buy", why: `dip bounce confirmed: ${trigger.reason}` };
     }
     const regimeOk =
-      verdict.regime === "trending_up" || (cfg.allowRangingBreakouts && verdict.regime === "ranging" && trigger.reason.startsWith("breakout"));
+      verdict.regime === "trending_up" ||
+      (verdict.regime === "ranging" && ((cfg.allowRangingBreakouts && trigger.reason.startsWith("breakout")) || trigger.setup === "pullback"));
     if (!regimeOk) return { action: "hold", why: `regime is ${verdict.regime}` };
     if (verdict.setup_score < cfg.minSetupScore) return { action: "hold", why: `setup score ${verdict.setup_score} < ${cfg.minSetupScore}` };
     if (verdict.action !== "buy") return { action: "hold", why: `AI action is ${verdict.action}` };

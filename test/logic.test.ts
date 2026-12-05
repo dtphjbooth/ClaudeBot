@@ -170,6 +170,27 @@ t("adopted positions are protected by stops but never sold on soft signals", () 
   assert.equal(checkTriggers(buildSnapshot("X", dipDown), { ...pos, entryPrice: 2950, peakPrice: 2950 }, cfg).kind, "hard_exit");
 });
 
+// --- Pullback entries and sentiment filter ---
+t("pullback entry: uptrend, touched the 21-average, bouncing, RSI in range", () => {
+  const base = { ...buildSnapshot("X", flat), ema_9: 101, ema_21: 100, ema_55: 98, ema_stack: "bullish" as const, price: 100.6, touched_ema21_3bars: true, return_1bar_pct: 0.3, rsi_14: 52, high_20bar: 103, return_15bars_pct: 0, atr_percentile_before_bar: 50 };
+  const pc = { ...cfg, entryStyle: "pullback" as const };
+  const tr = checkTriggers(base, null, pc);
+  assert.equal(tr.kind, "entry_candidate");
+  assert.equal((tr as any).setup, "pullback");
+  assert.equal(checkTriggers({ ...base, touched_ema21_3bars: false }, null, pc).kind, "none");
+  assert.equal(checkTriggers({ ...base, ema_21: 97 }, null, pc).kind, "none"); // no uptrend
+  assert.equal(checkTriggers(base, null, { ...cfg, entryStyle: "trend" as const }).kind === "entry_candidate" && (checkTriggers(base, null, { ...cfg, entryStyle: "trend" as const }) as any).setup === "pullback", false);
+});
+t("sentiment filter: blocks extreme fear, extreme greed, weak breadth and missing data", () => {
+  const sc = { ...cfg, sentimentFilter: true };
+  const b = buildSnapshot("X", breakout);
+  assert.equal(checkTriggers({ ...b, fear_greed: 55, market_breadth_pct: 70 }, null, sc).kind, "entry_candidate");
+  assert.equal(checkTriggers({ ...b, fear_greed: 12, market_breadth_pct: 70 }, null, sc).kind, "none");
+  assert.equal(checkTriggers({ ...b, fear_greed: 95, market_breadth_pct: 70 }, null, sc).kind, "none");
+  assert.equal(checkTriggers({ ...b, fear_greed: 55, market_breadth_pct: 30 }, null, sc).kind, "none");
+  assert.equal(checkTriggers(b, null, sc).kind, "none");
+});
+
 t("expensive gas kills small trades on economics", () => {
   assert.equal(checkRisk({ ...prop, gasUsd: 0.9 }, st(), snap, cfg).ok, false);
 });

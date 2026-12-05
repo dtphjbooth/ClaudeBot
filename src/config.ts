@@ -245,6 +245,15 @@ export function loadConfig() {
     // Confirmation for "trend ended" sells: candles in a row closing below the 21-period average (1 = no extra wait)
     exitConfirmBars: num("EXIT_CONFIRM_BARS", 1),
 
+    // Entry style: "trend" = breakouts & momentum (original), "pullback" = buy dips to the 21-average in an uptrend, "both"
+    entryStyle: str("ENTRY_STYLE", "trend") as "trend" | "pullback" | "both",
+
+    // Sentiment filter: only buy when the Fear & Greed Index is in range and enough of the coins are in uptrends
+    sentimentFilter: bool("SENTIMENT_FILTER", false),
+    sentimentMinFearGreed: num("SENTIMENT_MIN_FEAR_GREED", 25), // below = extreme fear: sit out
+    sentimentMaxFearGreed: num("SENTIMENT_MAX_FEAR_GREED", 90), // above = extreme greed: sit out
+    sentimentMinBreadthPct: num("SENTIMENT_MIN_BREADTH_PCT", 50), // % of coins above their 1h 50-average
+
     // Market filter: only buy when the coin AND bitcoin are above their 1-hour 50-period average
     marketFilter: bool("MARKET_FILTER", false),
 

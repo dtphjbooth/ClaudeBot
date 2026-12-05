@@ -23,12 +23,27 @@ let calls = 0;
 };
 const assets = cfg.assets.slice(0, 3);
 const t0 = Date.now();
-const r = await runBacktest(cfg, assets, 30, { feePct: 0.1, slippagePct: 0.05, gasUsd: 0.03 });
-assert.equal(r.combos.length, 24, "3 candle sizes x filter x exits x confirmation");
-assert.ok(r.current && r.checks.length >= 1);
-assert.ok(r.combos.every((c) => Number.isFinite(c.tune.pnlUsd) && Number.isFinite(c.check.pnlUsd) && c.tune.trades <= c.full.trades + 5), "both windows produce sane results");
+const fearGreed = Array.from({ length: 400 }, (_, k) => ({ t: Date.now() - (400 - k) * 86_400_000, v: 30 + (k % 50) }));
+const r = await runBacktest(cfg, assets, 60, { feePct: 0.1, slippagePct: 0.05, gasUsd: 0.03 }, {
+  measuredCosts: { [assets[0].name]: { feePct: 0.05, slippagePct: 0.02, gasUsd: 0.02 } },
+  fearGreed,
+});
+assert.equal(r.combos.length, 64, "4 candle sizes x 2 entries x trend filter x sentiment x exits");
+assert.ok(r.checks.length >= 1 && Number.isFinite(r.hold.btcTunePct));
+assert.equal(r.costs[assets[0].name].measured, true);
+assert.equal(r.costs[assets[1].name].measured, false);
+assert.ok(r.combos.every((c) => Number.isFinite(c.tune.pnlUsd) && Number.isFinite(c.check.pnlUsd)), "both windows produce sane results");
+assert.ok(r.combos.some((c) => c.sentimentFilter && c.totalTrades > 0), "sentiment combinations can trade when data exists");
 const text = formatReport(r);
 assert.ok(text.length < 4000, `Telegram limit (${text.length} chars)`);
-console.log(`✓ strategy lab end to end: ${r.combos.length} combinations, ${calls} downloads, ${((Date.now() - t0) / 1000).toFixed(1)}s, report ${text.length} chars`);
+console.log(`✓ strategy lab v2 end to end: ${r.combos.length} combinations, ${calls} downloads, ${((Date.now() - t0) / 1000).toFixed(1)}s, report ${text.length} chars`);
 console.log(text.split("\n").slice(0, 8).join("\n"));
+// Wide universe: picks the most traded USDT pairs, skipping stablecoins and leveraged tokens
+import { topBinanceSymbols } from "../src/backtest.js";
+(globalThis as any).fetch = async () => ({ ok: true, status: 200, json: async () => [
+  { symbol: "BTCUSDT", quoteVolume: "900" }, { symbol: "USDCUSDT", quoteVolume: "800" }, { symbol: "PEPEUSDT", quoteVolume: "700" },
+  { symbol: "ETHUPUSDT", quoteVolume: "650" }, { symbol: "ETHBTC", quoteVolume: "640" }, { symbol: "FDUSDUSDT", quoteVolume: "600" }, { symbol: "SUIUSDT", quoteVolume: "500" },
+] });
+assert.deepEqual(await topBinanceSymbols(3), ["BTCUSDT", "PEPEUSDT", "SUIUSDT"]);
+console.log("✓ wide universe: top traded coins, no stablecoins or leveraged tokens");
 console.log("\nLab test passed");

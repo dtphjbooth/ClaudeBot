@@ -76,8 +76,8 @@ export class Telegram {
                 await this.send(ans === "y" ? "Approved, executing." : "Rejected.");
               }
             } else if (typeof u.message?.text === "string" && u.message.text.startsWith("/")) {
-              const [cmd, arg] = u.message.text.trim().split(/\s+/);
-              const reply = await this.onCommand(cmd.toLowerCase().replace(/@.*$/, ""), arg);
+              const [cmd, ...rest] = u.message.text.trim().split(/\s+/);
+              const reply = await this.onCommand(cmd.toLowerCase().replace(/@.*$/, ""), rest.join(" ") || undefined);
               await this.send(reply);
             }
           }

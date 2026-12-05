@@ -5,7 +5,7 @@ import path from "node:path";
 
 export interface Position {
   asset: string; // ETH, BTC, SOL...
-  setup?: "trend" | "dip" | "test" | "adopted"; // which signal opened it ("adopted" = found in the wallet, managed by stops only)
+  setup?: "trend" | "dip" | "test" | "adopted" | "pullback"; // which signal opened it ("adopted" = found in the wallet, managed by stops only)
   assetInfo?: import("./config.js").Asset; // full coin details (needed to sell a discovered coin after a restart)
   takeProfitPct?: number; // exit levels fixed at entry (discovered coins use wider ones)
   stopLossPct?: number;

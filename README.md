@@ -25,11 +25,16 @@ Journal        -> every decision + reason to journal.jsonl    src/state.ts
 
 **Exits never wait:** stop loss, take profit and trailing stop are executed by code with no AI vote and no approval. If the AI is unreachable while holding on an exit signal, the bot sells to safety.
 
-## Strategy lab (`/backtest DAYS`)
+## Strategy lab (`/backtest DAYS [wide]`)
 
-Replays past prices (default 60 days) through the bot's real signal and exit code, and compares 24 combinations: **candle size** (15-minute, 1-hour, and 1-minute for runs of 45 days or less) × **market filter** on/off (only buy when the coin and bitcoin are above their 1-hour 50-period average) × **exit style** (fixed % or scaled to each coin's volatility) × **exit confirmation** (quick, or two closes below the 21-period average).
+Replays past prices (default 90 days) through the bot's real signal and exit code and compares **64 combinations**: candle size (15-minute, 1-hour, 4-hour, daily) × entry style (**trend**: breakouts and momentum, or **pullback**: dips to the 21-period average in an uptrend) × **trend filter** (coin and bitcoin above their 1-hour 50-period average) × **sentiment filter** (Crypto Fear & Greed Index between 25 and 90, and at least half the coins in 1-hour uptrends) × exit style (fixed %, or scaled to each coin's volatility). Exits need two-candle confirmation; dip buys are off in the lab.
 
-To avoid fitting the past, the best combination is **chosen using only the first two-thirds** of the period and then **checked on the last third**, which it has never seen. It passes only if it has 30+ trades, is profitable in both periods, and nearby combinations are mostly profitable too. When one passes, the report lists the exact Railway variables to set. Code rules only: Claude isn't replayed.
+- **Real costs:** each coin's fees, price impact and gas are measured from a live on-chain quote before the run.
+- **Buy and hold:** the report shows what simply holding the coins and BTC would have done over the same periods.
+- **Wide:** `/backtest 90 wide` adds the 30 most traded coins on Binance as research (marked * if the bot can't trade them on its chain). Note the survivorship bias: these are today's popular coins.
+- **No fitting the past:** the best combination is chosen on the first two-thirds and checked on the unseen last third. It passes only with 30+ trades, profit in both periods, and mostly profitable neighbours. The report then lists the exact Railway variables to set.
+
+Sentiment data: Crypto Fear & Greed Index by [alternative.me](https://alternative.me/crypto/fear-and-greed-index/).
 
 ## Coin discovery (`TOKEN_MODE=discover`)
 

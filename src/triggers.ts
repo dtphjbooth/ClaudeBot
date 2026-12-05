@@ -5,7 +5,7 @@ import type { Config } from "./config.js";
 
 export type Trigger =
   | { kind: "none"; reason: string }
-  | { kind: "entry_candidate"; reason: string; setup: "trend" | "dip" | "test" } // ask the AI: buy?
+  | { kind: "entry_candidate"; reason: string; setup: "trend" | "dip" | "test" | "pullback" } // ask the AI: buy?
   | { kind: "exit_candidate"; reason: string } // ask the AI: sell?
   | { kind: "hard_exit"; reason: string }; // code sells immediately, no AI vote
 
@@ -44,10 +44,34 @@ export function checkTriggers(snap: Snapshot, position: Position | null, cfg: Co
   if (cfg.marketFilter && (snap.coin_1h_uptrend !== true || snap.btc_1h_uptrend !== true))
     return { kind: "none", reason: `market filter: ${snap.coin_1h_uptrend !== true ? "coin" : "bitcoin"} not in a 1h uptrend` };
 
-  const breakout = snap.price > snap.high_20bar && snap.volume_vs_20bar_avg >= cfg.breakoutVolumeMult && snap.ema_stack !== "bearish";
+  // Sentiment filter: Fear & Greed in range, and enough coins in uptrends (missing data = no)
+  if (cfg.sentimentFilter) {
+    const fg = snap.fear_greed, br = snap.market_breadth_pct;
+    if (fg === undefined || br === undefined) return { kind: "none", reason: "sentiment filter: sentiment data missing" };
+    if (fg < cfg.sentimentMinFearGreed) return { kind: "none", reason: `sentiment filter: extreme fear (${fg})` };
+    if (fg > cfg.sentimentMaxFearGreed) return { kind: "none", reason: `sentiment filter: extreme greed (${fg})` };
+    if (br < cfg.sentimentMinBreadthPct) return { kind: "none", reason: `sentiment filter: only ${br}% of coins in uptrends` };
+  }
+
+  const trendStyle = cfg.entryStyle !== "pullback";
+  const pullbackStyle = cfg.entryStyle !== "trend";
+
+  // Pullback: uptrend on this timeframe, price dipped to the 21-average in the last 3 candles and is bouncing back above it
+  const pullback =
+    pullbackStyle &&
+    snap.ema_21 > snap.ema_55 &&
+    snap.price > snap.ema_21 &&
+    snap.touched_ema21_3bars &&
+    snap.return_1bar_pct > 0 &&
+    snap.rsi_14 >= 40 &&
+    snap.rsi_14 <= 65;
+  if (pullback) return { kind: "entry_candidate", setup: "pullback", reason: "pullback to the 21-average in an uptrend, bouncing" };
+
+  const breakout = trendStyle && snap.price > snap.high_20bar && snap.volume_vs_20bar_avg >= cfg.breakoutVolumeMult && snap.ema_stack !== "bearish";
   if (breakout) return { kind: "entry_candidate", setup: "trend", reason: `breakout above 20-bar high on ${snap.volume_vs_20bar_avg}x volume` };
 
   const momentum =
+    trendStyle &&
     snap.ema_stack === "bullish" &&
     snap.return_15bars_pct > Math.max(cfg.momentumMinPct, cfg.momentumAtrMult * snap.atr_14_pct) &&
     snap.rsi_14 < 75;
