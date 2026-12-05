@@ -25,6 +25,12 @@ Journal        -> every decision + reason to journal.jsonl    src/state.ts
 
 **Exits never wait:** stop loss, take profit and trailing stop are executed by code with no AI vote and no approval. If the AI is unreachable while holding on an exit signal, the bot sells to safety.
 
+## Strategy lab (`/backtest DAYS`)
+
+Replays past prices (default 60 days) through the bot's real signal and exit code, and compares 24 combinations: **candle size** (15-minute, 1-hour, and 1-minute for runs of 45 days or less) × **market filter** on/off (only buy when the coin and bitcoin are above their 1-hour 50-period average) × **exit style** (fixed % or scaled to each coin's volatility) × **exit confirmation** (quick, or two closes below the 21-period average).
+
+To avoid fitting the past, the best combination is **chosen using only the first two-thirds** of the period and then **checked on the last third**, which it has never seen. It passes only if it has 30+ trades, is profitable in both periods, and nearby combinations are mostly profitable too. When one passes, the report lists the exact Railway variables to set. Code rules only: Claude isn't replayed.
+
 ## Coin discovery (`TOKEN_MODE=discover`)
 
 Finds new coins on BNB Chain that aren't on the fixed list. Most new coins are scams, so every candidate has to survive a funnel before Claude is even asked:

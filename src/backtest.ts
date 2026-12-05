@@ -7,7 +7,7 @@
 //   profitable in the most recent stretch on its own, and not dependent on one exact setting.
 import type { Asset, Config } from "./config.js";
 import { ema, pct, round, type Candle, type Snapshot } from "./market.js";
-import { checkTriggers } from "./triggers.js";
+import { checkTriggers, exitLevels } from "./triggers.js";
 import type { Position } from "./state.js";
 
 const FEED = "https://data-api.binance.vision/api/v3/klines";
@@ -19,11 +19,14 @@ export interface BacktestCosts {
 }
 
 // ---------- 1. History ----------
-export async function fetchHistory(symbol: string, days: number, onProgress?: (n: number) => void): Promise<Candle[]> {
+export const INTERVAL_MS: Record<string, number> = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000 };
+
+export async function fetchHistory(symbol: string, days: number, interval = "1m", onProgress?: (n: number) => void): Promise<Candle[]> {
   const out: Candle[] = [];
+  const step = INTERVAL_MS[interval] ?? 60_000;
   let start = Date.now() - days * 86_400_000;
-  for (let guard = 0; guard < 2000 && start < Date.now() - 60_000; guard++) {
-    const url = `${FEED}?symbol=${symbol}&interval=1m&limit=1000&startTime=${start}`;
+  for (let guard = 0; guard < 2000 && start < Date.now() - step; guard++) {
+    const url = `${FEED}?symbol=${symbol}&interval=${interval}&limit=1000&startTime=${start}`;
     let rows: unknown[][] | null = null;
     for (let attempt = 0; attempt < 3 && !rows; attempt++) {
       try {
@@ -38,7 +41,7 @@ export async function fetchHistory(symbol: string, days: number, onProgress?: (n
     if (!rows || !rows.length) break;
     for (const k of rows)
       out.push({ openTime: +k[0]!, open: +k[1]!, high: +k[2]!, low: +k[3]!, close: +k[4]!, volume: +k[5]!, closeTime: +k[6]! });
-    start = out[out.length - 1].openTime + 60_000;
+    start = out[out.length - 1].openTime + step;
     onProgress?.(out.length);
     await new Promise((r) => setTimeout(r, 120)); // gentle on the public feed
   }
@@ -53,6 +56,9 @@ export class SnapshotSeries {
   private ema55: number[];
   private rsiArr: number[];
   private atrArr: number[];
+  private belowArr: number[];
+  coinUp?: (boolean | undefined)[]; // market filter flags, aligned to this series (set by attachTrendFlags)
+  btcUp?: (boolean | undefined)[];
 
   constructor(
     public symbol: string,
@@ -63,6 +69,11 @@ export class SnapshotSeries {
     this.ema9 = ema(this.closes, 9);
     this.ema21 = ema(this.closes, 21);
     this.ema55 = ema(this.closes, 55);
+    this.belowArr = new Array(c.length).fill(0);
+    for (let i = 0; i < c.length; i++) {
+      const isBelow = this.closes[i] < this.ema21[i];
+      this.belowArr[i] = isBelow ? Math.min(5, (i > 0 ? this.belowArr[i - 1] : 0) + 1) : 0;
+    }
     // RSI (Wilder), value at i equals rsi(closes[0..i])
     const period = 14;
     this.rsiArr = new Array(c.length).fill(NaN);
@@ -130,6 +141,7 @@ export class SnapshotSeries {
       ema_21: round(e21, 4),
       ema_55: round(e55, 4),
       ema_stack: e9 > e21 && e21 > e55 ? "bullish" : e9 < e21 && e21 < e55 ? "bearish" : "mixed",
+      bars_below_ema21: this.belowArr[i],
       rsi_14: round(this.rsiArr[i], 1),
       atr_14_pct: round((cur / price) * 100),
       atr_percentile_100: round((le / 100) * 100, 0),
@@ -140,7 +152,27 @@ export class SnapshotSeries {
       dist_to_20bar_high_pct: round(pct(price, high20)),
       dist_to_20bar_low_pct: round(pct(price, low20)),
       data_age_sec: 0,
+      ...(this.coinUp ? { coin_1h_uptrend: this.coinUp[i] } : {}),
+      ...(this.btcUp ? { btc_1h_uptrend: this.btcUp[i] } : {}),
     };
+  }
+
+  // For each candle, look up the latest COMPLETED 1-hour candle at that moment and whether it closed above its 50-EMA
+  attachTrendFlags(coinHourly: Candle[], btcHourly: Candle[]) {
+    const flags = (hourly: Candle[]) => {
+      const closes = hourly.map((h) => h.close);
+      const e = ema(closes, 50);
+      const up = closes.map((c, k) => (k >= 59 ? c > e[k] : undefined));
+      const out: (boolean | undefined)[] = [];
+      let k = -1;
+      for (const c of this.candles) {
+        while (k + 1 < hourly.length && hourly[k + 1].closeTime <= c.closeTime) k++;
+        out.push(k >= 0 ? up[k] : undefined);
+      }
+      return out;
+    };
+    this.coinUp = flags(coinHourly);
+    this.btcUp = flags(btcHourly);
   }
 }
 
@@ -187,13 +219,15 @@ export async function simulate(
   costs: BacktestCosts,
   startCash: number,
   recentFrom: number,
-  opts: { stopsOnly?: boolean } = {},
+  opts: { stopsOnly?: boolean; fromTime?: number; toTime?: number } = {},
 ): Promise<BtResult> {
+  const fromTime = opts.fromTime ?? -Infinity;
+  const toTime = opts.toTime ?? Infinity;
   const coins = [...series.keys()];
   // Align by timestamp: walk the first coin's timeline and look up the same minute in the others
   const index = new Map<string, Map<number, number>>();
   for (const [k, s] of series) index.set(k, new Map(s.candles.map((c, i) => [c.openTime, i])));
-  const timeline = series.get(coins[0])!.candles.map((c) => c.openTime);
+  const timeline = series.get(coins[0])!.candles.map((c) => c.openTime).filter((t) => t <= toTime);
 
   let cash = startCash;
   let pos: (Position & { coin: string; entryTime: number; sizeUsd: number; entryCostUsd: number }) | null = null;
@@ -252,8 +286,9 @@ export async function simulate(
     }
 
     // Flat: scan every coin, take the strongest signal (same ranking as the live bot)
+    if (now < fromTime) continue;
     if (haltedDay === d || dayTrades >= cfg.maxTradesPerDay || now - lastTradeAt < cfg.tradeCooldownSec * 1000) continue;
-    let best: { coin: string; i: number; setup: "trend" | "dip"; score: number } | null = null;
+    let best: { coin: string; i: number; setup: "trend" | "dip"; score: number; snap: Snapshot } | null = null;
     for (const coin of coins) {
       const s = series.get(coin)!;
       const i = index.get(coin)!.get(now);
@@ -263,14 +298,15 @@ export async function simulate(
       if (trig.kind !== "entry_candidate" || trig.setup === "test") continue;
       const strength = trig.setup === "dip" ? -snap.return_15bars_pct : Math.max(0, snap.return_15bars_pct);
       const score = snap.volume_vs_20bar_avg + strength / Math.max(snap.atr_14_pct, 0.01);
-      if (!best || score > best.score) best = { coin, i, setup: trig.setup, score };
+      if (!best || score > best.score) best = { coin, i, setup: trig.setup, score, snap };
     }
     if (!best) continue;
     const size = Math.min(cfg.maxTradeUsd, cfg.maxPositionUsd, cash * 0.98);
     if (size < 5) continue;
     // Economics check, as in risk.ts
+    const levels = exitLevels(cfg, best.snap);
     const costPct = side * 2 * 100 + ((costs.gasUsd * 2) / size) * 100;
-    if (costPct > cfg.takeProfitPct * cfg.maxCostVsTarget) continue;
+    if (costPct > levels.takeProfitPct * cfg.maxCostVsTarget) continue;
     const s = series.get(best.coin)!;
     const fillPx = s.candles[best.i + 1].open * (1 + side);
     const base = (size - costs.gasUsd) / fillPx;
@@ -288,6 +324,7 @@ export async function simulate(
       sizeUsd: size,
       openedAt: "",
       entryTime: s.candles[best.i + 1].openTime,
+      ...levels,
     };
     dayTrades++;
     lastTradeAt = pos.entryTime;
@@ -300,7 +337,7 @@ export async function simulate(
     cash += pos.baseAmount * px - costs.gasUsd;
     trades.push({ coin: pos.coin, setup: pos.setup ?? "trend", entryTime: pos.entryTime, exitTime: s.candles[s.length - 1].openTime, entry: pos.entryPrice, exit: px, pnlUsd: pnl, pnlPct: (pnl / pos.entryCostUsd) * 100, reason: "end of test" });
   }
-  return summarise(name, trades, startCash, cash, maxDd, costsUsd, recentFrom, timeline);
+  return summarise(name, trades, startCash, cash, maxDd, costsUsd, recentFrom, timeline.filter((t) => t >= fromTime));
 }
 
 function summarise(name: string, list: BtTrade[], startCash: number, cash: number, maxDd: number, costsUsd: number, recentFrom: number, timeline: number[]): BtResult {
@@ -350,34 +387,35 @@ function summarise(name: string, list: BtTrade[], startCash: number, cash: numbe
   };
 }
 
-// ---------- 4. Settings grid + verdict ----------
+// ---------- 4. Strategy lab: candle size x market filter x exit style x exit confirmation, with walk-forward ----------
+type Lite = Omit<BtResult, "list">;
+const lite = ({ list: _l, ...r }: BtResult): Lite => r;
+
+export interface Combo {
+  name: string;
+  interval: string;
+  marketFilter: boolean;
+  exitMode: "fixed" | "atr";
+  exitConfirmBars: number;
+  tune: Lite; // first two-thirds of the period: used to choose
+  check: Lite; // last third: never seen when choosing
+  full: Lite;
+}
+
 export interface BacktestReport {
   ranAt: string;
   days: number;
   coins: string[];
   costs: BacktestCosts;
   startCash: number;
-  recentDays: number;
-  results: Omit<BtResult, "list">[];
-  base: BtResult;
+  tuneDays: number;
+  checkDays: number;
+  current: Combo; // the bot as it's configured right now
+  combos: Combo[];
+  pick: Combo | null;
   checks: { label: string; pass: boolean; detail: string }[];
   passed: boolean;
-}
-
-export function variants(cfg: Config): { name: string; cfg: Config; neighbour: boolean }[] {
-  const v = (name: string, o: Partial<Config>, neighbour = true) => ({ name, cfg: { ...cfg, ...o }, neighbour });
-  return [
-    { name: "Current settings", cfg, neighbour: false },
-    v(`Trailing starts at +${cfg.trailingStartPct - 0.5}%`, { trailingStartPct: cfg.trailingStartPct - 0.5 }),
-    v(`Trailing starts at +${cfg.trailingStartPct + 0.5}%`, { trailingStartPct: cfg.trailingStartPct + 0.5 }),
-    v(`Target ${cfg.takeProfitPct - 1}%`, { takeProfitPct: cfg.takeProfitPct - 1 }),
-    v(`Target ${cfg.takeProfitPct + 1}%`, { takeProfitPct: cfg.takeProfitPct + 1 }),
-    v(`Stop ${cfg.stopLossPct - 0.5}%`, { stopLossPct: cfg.stopLossPct - 0.5 }),
-    v(`Stop ${cfg.stopLossPct + 0.5}%`, { stopLossPct: cfg.stopLossPct + 0.5 }),
-    v("Stricter entries (1.5x vol, bigger moves)", { breakoutVolumeMult: 1.5, momentumMinPct: 0.6, momentumAtrMult: 1.5 }, false),
-    v("Dip buys off", { dipBuys: false }, false),
-    v("Trend exits on stops only (no 'trend ended' sells)", {}, false),
-  ];
+  suggestedVariables: Record<string, string> | null;
 }
 
 export async function runBacktest(
@@ -387,69 +425,125 @@ export async function runBacktest(
   costs: BacktestCosts,
   progress?: (msg: string) => Promise<void> | void,
 ): Promise<BacktestReport> {
-  const series = new Map<string, SnapshotSeries>();
-  for (const a of assets) {
-    await progress?.(`Downloading ${a.name} (${days} days of 1-minute prices)…`);
-    const candles = await fetchHistory(a.feedSymbol, days);
-    if (candles.length < 500) throw new Error(`not enough history for ${a.name}`);
-    series.set(a.name, new SnapshotSeries(a.feedSymbol, candles));
-  }
-  await progress?.("Replaying trades…");
-  const first = series.values().next().value!.candles;
-  const end = first[first.length - 1].openTime;
-  const recentDays = Math.max(1, Math.round(days / 4));
-  const recentFrom = end - recentDays * 86_400_000;
-  const startCash = cfg.paperStartUsd;
+  const intervals = ["15m", "1h", ...(days <= 45 ? ["1m"] : [])];
+  if (!intervals.includes(cfg.candleInterval) && INTERVAL_MS[cfg.candleInterval]) intervals.push(cfg.candleInterval);
+  const warmDays = (iv: string) => Math.ceil((130 * (INTERVAL_MS[iv] ?? 60_000)) / 86_400_000) + 1;
 
-  const results: BtResult[] = [];
-  const vs = variants(cfg);
-  for (const v of vs) {
-    // "Stops only": same settings, but ignore the soft "trend ended" sell signals (Claude might have held through them)
-    const stopsOnly = v.name.startsWith("Trend exits on stops only");
-    results.push(await simulate(v.name, series, v.cfg, costs, startCash, recentFrom, { stopsOnly }));
+  // Hourly candles for the market filter (coins + bitcoin), with warm-up for the 50-EMA
+  await progress?.("Downloading 1-hour history for the market filter…");
+  const hourly = new Map<string, Candle[]>();
+  for (const f of new Set([...assets.map((a) => a.feedSymbol), "BTCUSDT"])) hourly.set(f, await fetchHistory(f, days + 4, "1h"));
+
+  const byInterval = new Map<string, Map<string, SnapshotSeries>>();
+  for (const iv of intervals) {
+    await progress?.(`Downloading ${iv} candles…`);
+    const m = new Map<string, SnapshotSeries>();
+    for (const a of assets) {
+      const candles = await fetchHistory(a.feedSymbol, days + warmDays(iv), iv);
+      if (candles.length < 200) continue;
+      const ser = new SnapshotSeries(a.feedSymbol, candles);
+      ser.attachTrendFlags(hourly.get(a.feedSymbol) ?? [], hourly.get("BTCUSDT") ?? []);
+      m.set(a.name, ser);
+    }
+    if (m.size) byInterval.set(iv, m);
   }
-  const base = results[0];
-  const neighbours = results.filter((_, i) => vs[i].neighbour);
-  const goodNeighbours = neighbours.filter((r) => r.pnlUsd > 0).length;
-  const checks = [
-    { label: "At least 30 trades", pass: base.trades >= 30, detail: `${base.trades} trades` },
-    { label: "Profitable after costs", pass: base.pnlUsd > 0, detail: `${base.pnlUsd >= 0 ? "+" : ""}$${base.pnlUsd.toFixed(2)} (${base.returnPct.toFixed(1)}%)` },
-    { label: `Profitable in the last ${recentDays} days alone`, pass: base.recentPnlUsd > 0, detail: `${base.recentPnlUsd >= 0 ? "+" : ""}$${base.recentPnlUsd.toFixed(2)} over ${base.recentTrades} trades` },
-    { label: "Nearby settings also profitable", pass: goodNeighbours >= Math.ceil(neighbours.length * 0.67), detail: `${goodNeighbours} of ${neighbours.length}` },
-  ];
+
+  const end = Date.now();
+  const start = end - days * 86_400_000;
+  const tuneTo = start + ((end - start) * 2) / 3;
+  const startCash = cfg.paperStartUsd;
+  const recentFrom = tuneTo;
+
+  await progress?.("Replaying every combination…");
+  const run = async (iv: string, mf: boolean, em: "fixed" | "atr", conf: number): Promise<Combo | null> => {
+    const series = byInterval.get(iv);
+    if (!series) return null;
+    const c: Config = { ...cfg, candleInterval: iv, marketFilter: mf, exitMode: em, exitConfirmBars: conf };
+    const sim = (from: number, to: number) => simulate("", series, c, costs, startCash, recentFrom, { fromTime: from, toTime: to });
+    const [tune, check, full] = [await sim(start, tuneTo), await sim(tuneTo, end), await sim(start, end)];
+    const name = `${iv} · ${mf ? "filter on" : "no filter"} · ${em === "atr" ? "volatility exits" : "fixed exits"} · ${conf > 1 ? "confirmed exits" : "quick exits"}`;
+    return { name, interval: iv, marketFilter: mf, exitMode: em, exitConfirmBars: conf, tune: lite(tune), check: lite(check), full: lite(full) };
+  };
+
+  const combos: Combo[] = [];
+  for (const iv of intervals) for (const mf of [false, true]) for (const em of ["fixed", "atr"] as const) for (const conf of [1, 2]) {
+    const r = await run(iv, mf, em, conf);
+    if (r) combos.push(r);
+  }
+  const current =
+    combos.find((x) => x.interval === cfg.candleInterval && x.marketFilter === cfg.marketFilter && x.exitMode === cfg.exitMode && x.exitConfirmBars === (cfg.exitConfirmBars > 1 ? 2 : 1)) ??
+    combos[0];
+
+  // Choose using ONLY the tuning period: best P&L among combos with enough trades
+  const minTuneTrades = 20;
+  const eligible = combos.filter((x) => x.tune.trades >= minTuneTrades);
+  const pick = eligible.length ? eligible.reduce((a, b) => (b.tune.pnlUsd > a.tune.pnlUsd ? b : a)) : null;
+
+  const neighbours = pick
+    ? combos.filter((x) => x !== pick && [x.interval === pick.interval, x.marketFilter === pick.marketFilter, x.exitMode === pick.exitMode, x.exitConfirmBars === pick.exitConfirmBars].filter(Boolean).length === 3)
+    : [];
+  const goodNeighbours = neighbours.filter((x) => x.tune.pnlUsd > 0).length;
+  const money = (n: number) => `${n >= 0 ? "+" : "−"}$${Math.abs(n).toFixed(2)}`;
+  const checks = pick
+    ? [
+        { label: "Enough trades (30+ over the whole period)", pass: pick.full.trades >= 30, detail: `${pick.full.trades} trades` },
+        { label: "Profitable in the tuning period (first two-thirds)", pass: pick.tune.pnlUsd > 0, detail: `${money(pick.tune.pnlUsd)} over ${pick.tune.trades} trades` },
+        { label: "Profitable on the unseen last third", pass: pick.check.pnlUsd > 0 && pick.check.trades >= 8, detail: `${money(pick.check.pnlUsd)} over ${pick.check.trades} trades` },
+        { label: "Nearby combinations also profitable", pass: neighbours.length > 0 && goodNeighbours >= Math.ceil(neighbours.length / 2), detail: `${goodNeighbours} of ${neighbours.length}` },
+      ]
+    : [{ label: "A combination with enough trades", pass: false, detail: "none had 20+ trades in the tuning period" }];
+  const passed = checks.every((c) => c.pass);
   return {
     ranAt: new Date().toISOString(),
     days,
-    coins: [...series.keys()],
+    coins: assets.map((a) => a.name),
     costs,
     startCash,
-    recentDays,
-    results: results.map(({ list: _list, ...r }) => r),
-    base,
+    tuneDays: Math.round((days * 2) / 3),
+    checkDays: days - Math.round((days * 2) / 3),
+    current,
+    combos,
+    pick,
     checks,
-    passed: checks.every((c) => c.pass),
+    passed,
+    suggestedVariables:
+      pick && passed
+        ? { CANDLE_INTERVAL: pick.interval, MARKET_FILTER: String(pick.marketFilter), EXIT_MODE: pick.exitMode, EXIT_CONFIRM_BARS: String(pick.exitConfirmBars) }
+        : null,
   };
 }
 
 export function formatReport(r: BacktestReport): string {
-  const b = r.base;
   const money = (n: number) => `${n >= 0 ? "+" : "−"}$${Math.abs(n).toFixed(2)}`;
+  const line = (x: Combo) => `${x.full.pnlUsd > 0 ? "🟢" : "🔴"} ${x.name}: ${money(x.full.pnlUsd)} (${x.full.trades} trades, win ${(x.full.winRate * 100).toFixed(0)}%)`;
+  const top = [...r.combos].sort((a, b) => b.full.pnlUsd - a.full.pnlUsd);
   const lines = [
-    `📊 Backtest: ${r.days} days, ${r.coins.join(", ")}`,
-    `Code rules only (every signal = buy), $${r.startCash} start, costs ${r.costs.feePct}% fee + ${r.costs.slippagePct}% slippage + $${r.costs.gasUsd} gas per side`,
+    `📊 Strategy lab: ${r.days} days, ${r.coins.length} coins, code rules only`,
+    `Chosen on the first ${r.tuneDays} days, checked on the last ${r.checkDays} (unseen). Costs ${r.costs.feePct}% fee + ${r.costs.slippagePct}% slippage + $${r.costs.gasUsd} gas per side.`,
     "",
-    `Current settings: ${money(b.pnlUsd)} (${b.returnPct.toFixed(1)}%)`,
-    `${b.trades} trades (${b.tradesPerDay.toFixed(1)}/day) · win rate ${(b.winRate * 100).toFixed(0)}% · avg win +${b.avgWinPct.toFixed(2)}% / avg loss ${b.avgLossPct.toFixed(2)}%`,
-    `Profit factor ${Number.isFinite(b.profitFactor) ? b.profitFactor.toFixed(2) : "∞"} · max drawdown ${b.maxDrawdownPct.toFixed(1)}% · worst losing run ${b.worstLosingStreak} · costs paid $${b.costsUsd.toFixed(2)}`,
-    `Setups: ${Object.entries(b.bySetup).map(([k, v]) => `${k} ${v.trades} trades ${money(v.pnlUsd)}`).join(" · ") || "none"}`,
-    `Exits: ${Object.entries(b.exitReasons).map(([k, v]) => `${k} ${v}`).join(" · ") || "none"}`,
+    `Current bot settings: ${r.current.name}`,
+    `→ ${money(r.current.full.pnlUsd)} over ${r.current.full.trades} trades, win ${(r.current.full.winRate * 100).toFixed(0)}%`,
     "",
-    "Readiness (Roan's bar):",
-    ...r.checks.map((c) => `${c.pass ? "✅" : "❌"} ${c.label}: ${c.detail}`),
-    r.passed ? "→ Passes the code-rules test. Next: paper results should roughly match." : "→ Not ready yet. Tune settings, then re-run.",
-    "",
-    "Variations:",
-    ...r.results.map((x) => `${x.pnlUsd > 0 ? "🟢" : "🔴"} ${x.name}: ${money(x.pnlUsd)}, ${x.trades} trades, win ${(x.winRate * 100).toFixed(0)}%`),
   ];
+  if (r.pick) {
+    const p = r.pick;
+    lines.push(
+      `Best on the tuning period: ${p.name}`,
+      `• Tuning: ${money(p.tune.pnlUsd)}, ${p.tune.trades} trades, win ${(p.tune.winRate * 100).toFixed(0)}%, avg win +${p.tune.avgWinPct.toFixed(2)}% / loss ${p.tune.avgLossPct.toFixed(2)}%`,
+      `• Unseen last third: ${money(p.check.pnlUsd)}, ${p.check.trades} trades, win ${(p.check.winRate * 100).toFixed(0)}%`,
+      `• Max drawdown ${p.full.maxDrawdownPct.toFixed(1)}% · worst losing run ${p.full.worstLosingStreak}`,
+      "",
+    );
+  }
+  lines.push("Readiness:", ...r.checks.map((c) => `${c.pass ? "✅" : "❌"} ${c.label}: ${c.detail}`));
+  lines.push(
+    r.passed && r.suggestedVariables
+      ? `→ Passes. To use it, set in Railway: ${Object.entries(r.suggestedVariables).map(([k, v]) => `${k}=${v}`).join(", ")}. Then paper trade to confirm.`
+      : "→ Nothing passes yet. Don't trade real money on this strategy.",
+    "",
+    "Top 6 over the whole period:",
+    ...top.slice(0, 6).map(line),
+    `Worst: ${line(top[top.length - 1])}`,
+  );
   return lines.join("\n");
 }

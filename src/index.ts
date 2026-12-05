@@ -2,8 +2,8 @@
 // Every POLL_SEC: code scans every coin -> triggers -> best candidate goes to the AI -> policy -> risk -> (approval) -> execute -> journal.
 // One position at a time across all coins (Kiyoro): while holding, the scan for new buys doesn't run.
 import { loadConfig, type Asset } from "./config.js";
-import { fetchCandles, buildSnapshot, type Snapshot } from "./market.js";
-import { checkTriggers, nearMiss, type Trigger } from "./triggers.js";
+import { fetchCandles, buildSnapshot, uptrend1h, type Snapshot } from "./market.js";
+import { checkTriggers, nearMiss, exitLevels, type Trigger } from "./triggers.js";
 import { Judge, type Verdict } from "./judge.js";
 import { decide } from "./policy.js";
 import { checkRisk, recordClose } from "./risk.js";
@@ -60,6 +60,20 @@ let tickErrors = 0;
 const lastPrice: Record<string, number> = {};
 let nativeUsd = 0;
 const lastSnaps: Record<string, Snapshot> = {}; // latest snapshot per coin, for /scan and the dashboard
+
+// Market filter: 1-hour trend per coin, refreshed every 10 minutes
+const hourlyTrend = new Map<string, { at: number; up: boolean | undefined }>();
+async function trend1h(feed: string): Promise<boolean | undefined> {
+  const c = hourlyTrend.get(feed);
+  if (c && Date.now() - c.at < 10 * 60_000) return c.up;
+  try {
+    const up = uptrend1h(await fetchCandles(feed, "1h", 120));
+    hourlyTrend.set(feed, { at: Date.now(), up });
+    return up;
+  } catch {
+    return c?.up; // keep the last known value briefly; undefined blocks buys when the filter is on
+  }
+}
 let lastTickAt = 0;
 let lastTickNote = "not run yet";
 let pendingTestBuy: string | null = null; // set by /testbuy, handled on the next check
@@ -131,7 +145,7 @@ async function startBacktest(days: number) {
       (msg) => console.log("backtest:", msg),
     );
     fs.writeFileSync(backtestFile, JSON.stringify(report));
-    store.journal({ event: "backtest", days, passed: report.passed, pnlUsd: report.base.pnlUsd, trades: report.base.trades });
+    store.journal({ event: "backtest", days, passed: report.passed, pick: report.pick?.name, current: report.current.name, currentPnlUsd: report.current.full.pnlUsd });
     await tg.send(formatReport(report));
   } catch (e) {
     await tg.send(`❌ Backtest failed: ${(e as Error).message}`);
@@ -227,9 +241,9 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
     }
     case "/backtest": {
       if (backtestRunning) return "A backtest is already running. Results will arrive here.";
-      const days = Math.min(Math.max(parseInt(arg ?? "30", 10) || 30, 3), 90);
+      const days = Math.min(Math.max(parseInt(arg ?? "60", 10) || 60, 14), 120);
       void startBacktest(days);
-      return `📊 Backtest started: ${days} days of 1-minute prices for ${activeAssets.length} coins. Downloading and replaying takes a few minutes; results will arrive here and on the dashboard. Trading carries on as normal.`;
+      return `📊 Strategy lab started: ${days} days, ${activeAssets.length} coins, testing 15-minute and 1-hour candles${days <= 45 ? " (and 1-minute)" : ""}, with and without the market filter, fixed vs volatility exits, quick vs confirmed exits. Takes several minutes; results will arrive here and on the dashboard. Trading carries on as normal.`;
     }
     case "/adopt": {
       if (cfg.mode !== "live") return "/adopt is for live mode (paper holdings are always tracked).";
@@ -327,7 +341,15 @@ async function trade(
   const st = s();
   const bal = await exec.balances(st, asset);
   const tradeCap = asset.discovered ? Math.min(cfg.discoveryMaxTradeUsd, cfg.maxTradeUsd) : cfg.maxTradeUsd;
-  const targetPct = asset.discovered ? cfg.discoveryTakeProfitPct : cfg.takeProfitPct;
+  const levels = asset.discovered
+    ? {
+        takeProfitPct: cfg.discoveryTakeProfitPct,
+        stopLossPct: cfg.discoveryStopLossPct,
+        trailingStopPct: cfg.discoveryTrailingStopPct,
+        trailingStartPct: cfg.discoveryTrailingStartPct,
+      }
+    : exitLevels(cfg, snap);
+  const targetPct = levels.takeProfitPct;
   const amountIn =
     side === "buy" ? Math.min(tradeCap, cfg.maxPositionUsd, bal.quote * 0.98) : Math.min(st.position?.baseAmount ?? bal.base, bal.base);
   if (amountIn <= 0) {
@@ -360,9 +382,7 @@ async function trade(
     const msg = [
       `🟢 BUY ${asset.name} (${cfg.mode.toUpperCase()})${setup === "dip" ? " · DIP BUY" : setup === "test" ? " · TEST" : ""}${asset.discovered ? " · ⚠️ NEW COIN" : ""}`,
       `Size: $${q.usdValue.toFixed(2)} at ~$${q.price.toPrecision(6)}`,
-      asset.discovered
-        ? `Stop: -${cfg.discoveryStopLossPct}% | Target: +${cfg.discoveryTakeProfitPct}% | Gas: ~$${q.gasUsd.toFixed(3)}`
-        : `Stop: -${cfg.stopLossPct}% | Target: +${cfg.takeProfitPct}% | Gas: ~$${q.gasUsd.toFixed(3)}`,
+      `Stop: -${levels.stopLossPct}% | Target: +${levels.takeProfitPct}% | Trailing ${levels.trailingStopPct}% after +${levels.trailingStartPct}% | Gas: ~$${q.gasUsd.toFixed(3)}`,
       asset.discovered ? discoveryFactsLine(asset) : "",
       asset.discovered ? `Contract: ${asset.address}` : "",
       `Route: ${q.route.label}`,
@@ -388,14 +408,7 @@ async function trade(
       asset: asset.name,
       setup,
       assetInfo: asset,
-      ...(asset.discovered
-        ? {
-            takeProfitPct: cfg.discoveryTakeProfitPct,
-            stopLossPct: cfg.discoveryStopLossPct,
-            trailingStopPct: cfg.discoveryTrailingStopPct,
-            trailingStartPct: cfg.discoveryTrailingStartPct,
-          }
-        : {}),
+      ...levels, // exit levels fixed at entry
       entryPrice: fill.price,
       peakPrice: fill.price,
       baseAmount: fill.baseDelta,
@@ -496,6 +509,13 @@ async function tick() {
     else store.journal({ event: "data_error", feed: feedList[i], error: (r.reason as Error).message });
   });
   if (snapByFeed[cfg.chain.nativeFeedSymbol]) nativeUsd = snapByFeed[cfg.chain.nativeFeedSymbol].price;
+  if (cfg.marketFilter) {
+    const btcUp = await trend1h("BTCUSDT");
+    for (const f of Object.keys(snapByFeed)) {
+      snapByFeed[f].btc_1h_uptrend = btcUp;
+      snapByFeed[f].coin_1h_uptrend = await trend1h(f);
+    }
+  }
   for (const a of activeAssets) {
     const sn = snapByFeed[a.feedSymbol];
     if (sn) {
@@ -596,6 +616,10 @@ async function tick() {
     for (const w of discovery.watch.values()) {
       try {
         const sn = await getSnapshot(w.asset.feedSymbol, 60);
+        if (cfg.marketFilter) {
+          sn.btc_1h_uptrend = await trend1h("BTCUSDT");
+          sn.coin_1h_uptrend = true; // no 1h feed for discovered coins: the bitcoin check still applies
+        }
         snapByFeed[w.asset.feedSymbol] = sn;
         lastSnaps[w.asset.name] = sn;
         lastPrice[w.asset.name] = sn.price;
@@ -650,7 +674,7 @@ async function main() {
     scan: () => ({ rows: scanRows(), lastTickAt, note: lastTickNote }),
     backtest: () => {
       const r = lastBacktest();
-      return r ? { running: backtestRunning, report: { ...r, base: { ...r.base, list: undefined } } } : { running: backtestRunning, report: null };
+      return { running: backtestRunning, report: r };
     },
     discovery: () =>
       discovery

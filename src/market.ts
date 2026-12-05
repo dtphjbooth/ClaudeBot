@@ -91,6 +91,7 @@ export interface Snapshot {
   ema_21: number;
   ema_55: number;
   ema_stack: "bullish" | "bearish" | "mixed";
+  bars_below_ema21: number; // consecutive closed candles (up to 5) closing below the 21-period average
   rsi_14: number;
   atr_14_pct: number; // volatility as % of price
   atr_percentile_100: number; // 0-100, how hot volatility is now vs the last 100 bars
@@ -101,6 +102,9 @@ export interface Snapshot {
   dist_to_20bar_high_pct: number;
   dist_to_20bar_low_pct: number;
   data_age_sec: number;
+  // Bigger-picture direction (set when the market filter is used): close above the 50-period EMA on 1-hour candles
+  coin_1h_uptrend?: boolean;
+  btc_1h_uptrend?: boolean;
 }
 
 export function buildSnapshot(symbol: string, candles: Candle[]): Snapshot {
@@ -109,7 +113,10 @@ export function buildSnapshot(symbol: string, candles: Candle[]): Snapshot {
   const last = candles[candles.length - 1];
   const price = last.close;
   const e9 = ema(closes, 9).at(-1)!;
-  const e21 = ema(closes, 21).at(-1)!;
+  const e21Series = ema(closes, 21);
+  const e21 = e21Series.at(-1)!;
+  let below = 0;
+  for (let k = closes.length - 1; k >= 0 && below < 5 && closes[k] < e21Series[k]; k--) below++;
   const e55 = ema(closes, 55).at(-1)!;
   const prev20 = candles.slice(-21, -1); // the 20 bars before the latest
   const high20 = Math.max(...prev20.map((c) => c.high));
@@ -137,6 +144,7 @@ export function buildSnapshot(symbol: string, candles: Candle[]): Snapshot {
     ema_21: round(e21, 4),
     ema_55: round(e55, 4),
     ema_stack: e9 > e21 && e21 > e55 ? "bullish" : e9 < e21 && e21 < e55 ? "bearish" : "mixed",
+    bars_below_ema21: below,
     rsi_14: round(rsi(closes), 1),
     atr_14_pct: round((curAtr / price) * 100),
     atr_percentile_100: round(atrPctile, 0),
@@ -148,4 +156,11 @@ export function buildSnapshot(symbol: string, candles: Candle[]): Snapshot {
     dist_to_20bar_low_pct: round(pct(price, low20)),
     data_age_sec: Math.round((Date.now() - last.closeTime) / 1000),
   };
+}
+
+// For the market filter: is the latest completed 1-hour close above its 50-period EMA?
+export function uptrend1h(hourly: Candle[]): boolean | undefined {
+  if (hourly.length < 60) return undefined;
+  const closes = hourly.map((c) => c.close);
+  return closes[closes.length - 1] > ema(closes, 50)[closes.length - 1];
 }

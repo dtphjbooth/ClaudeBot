@@ -242,6 +242,19 @@ export function loadConfig() {
     discoveryEstablishedHolders: num("DISCOVERY_ESTABLISHED_HOLDERS", 5_000), // contract rules (issuer upgrade/mint allowed)
     discoveryMaxChecksPerRefresh: num("DISCOVERY_MAX_CHECKS_PER_REFRESH", 4),
 
+    // Confirmation for "trend ended" sells: candles in a row closing below the 21-period average (1 = no extra wait)
+    exitConfirmBars: num("EXIT_CONFIRM_BARS", 1),
+
+    // Market filter: only buy when the coin AND bitcoin are above their 1-hour 50-period average
+    marketFilter: bool("MARKET_FILTER", false),
+
+    // Exits: "fixed" uses the % settings above; "atr" sizes stop/target/trailing from each coin's own volatility
+    exitMode: str("EXIT_MODE", "fixed") as "fixed" | "atr",
+    atrStopMult: num("ATR_STOP_MULT", 2),
+    atrTargetMult: num("ATR_TARGET_MULT", 4),
+    atrTrailMult: num("ATR_TRAIL_MULT", 2),
+    atrTrailStartMult: num("ATR_TRAIL_START_MULT", 3),
+
     // Economics: round-trip fees + gas must be under this fraction of the take-profit target
     maxCostVsTarget: num("MAX_COST_VS_TARGET", 0.5),
 

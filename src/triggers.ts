@@ -28,15 +28,21 @@ export function checkTriggers(snap: Snapshot, position: Position | null, cfg: Co
     if (position.setup === "dip" || position.setup === "test" || position.setup === "adopted")
       return { kind: "none", reason: `holding a ${position.setup} position, exits on stop/target only` };
 
-    // Softer signs the trend is ending: let the AI judge it
-    if (snap.ema_stack === "bearish") return { kind: "exit_candidate", reason: "EMA stack turned bearish" };
-    if (snap.price < snap.low_20bar) return { kind: "exit_candidate", reason: "price broke below 20-bar low" };
+    // Softer signs the trend is ending: let the AI judge it.
+    // With EXIT_CONFIRM_BARS > 1, the signal must be confirmed by that many closes in a row below the 21-period average.
+    const confirmed = cfg.exitConfirmBars <= 1 || snap.bars_below_ema21 >= cfg.exitConfirmBars;
+    if (snap.ema_stack === "bearish" && confirmed) return { kind: "exit_candidate", reason: "EMA stack turned bearish" };
+    if (snap.price < snap.low_20bar && confirmed) return { kind: "exit_candidate", reason: "price broke below 20-bar low" };
     return { kind: "none", reason: "holding, no exit signal" };
   }
 
   // Flat: look for a trend starting
   // Chaos filter: judged on the bars BEFORE the signal, otherwise every breakout bar would block itself
   if (snap.atr_percentile_before_bar >= 90) return { kind: "none", reason: "market already in top-10% volatility, too chaotic to enter" };
+
+  // Market filter: sit out unless both this coin and bitcoin are in a bigger-picture uptrend (missing data = no)
+  if (cfg.marketFilter && (snap.coin_1h_uptrend !== true || snap.btc_1h_uptrend !== true))
+    return { kind: "none", reason: `market filter: ${snap.coin_1h_uptrend !== true ? "coin" : "bitcoin"} not in a 1h uptrend` };
 
   const breakout = snap.price > snap.high_20bar && snap.volume_vs_20bar_avg >= cfg.breakoutVolumeMult && snap.ema_stack !== "bearish";
   if (breakout) return { kind: "entry_candidate", setup: "trend", reason: `breakout above 20-bar high on ${snap.volume_vs_20bar_avg}x volume` };
@@ -76,5 +82,21 @@ export function nearMiss(snap: Snapshot, cfg: Config) {
     chaotic: snap.atr_percentile_before_bar >= 90,
     dataAgeSec: snap.data_age_sec,
     result: checkTriggers(snap, null, cfg),
+  };
+}
+
+// Stop, target and trailing levels for a new position, in %. "atr" mode scales them to the coin's volatility.
+export function exitLevels(cfg: Config, snap: Snapshot) {
+  if (cfg.exitMode !== "atr" || !(snap.atr_14_pct > 0)) {
+    return { stopLossPct: cfg.stopLossPct, takeProfitPct: cfg.takeProfitPct, trailingStopPct: cfg.trailingStopPct, trailingStartPct: cfg.trailingStartPct };
+  }
+  const a = snap.atr_14_pct;
+  const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+  const stop = clamp(cfg.atrStopMult * a, 0.4, 8);
+  return {
+    stopLossPct: +stop.toFixed(2),
+    takeProfitPct: +clamp(cfg.atrTargetMult * a, stop * 1.5, 25).toFixed(2),
+    trailingStopPct: +clamp(cfg.atrTrailMult * a, 0.3, 8).toFixed(2),
+    trailingStartPct: +clamp(cfg.atrTrailStartMult * a, 0.3, 15).toFixed(2),
   };
 }

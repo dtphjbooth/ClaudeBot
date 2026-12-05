@@ -232,15 +232,20 @@ function render(d) {
   }
 
   const bt = d.backtest, br = bt.report;
-  if (!br) {
-    $("btNote").textContent = bt.running ? "Running… results will appear here." : "No backtest yet. Send /backtest in Telegram (e.g. /backtest 30).";
+  if (!br || !br.combos) {
+    $("btNote").textContent = bt.running ? "Running… results will appear here." : "No strategy-lab run yet. Send /backtest in Telegram (e.g. /backtest 60).";
     $("btChecks").innerHTML = ""; $("bt").innerHTML = "";
   } else {
-    $("btNote").textContent = (bt.running ? "New run in progress · " : "") + "Last run " + time(br.ranAt) + " · " + br.days + " days · " + br.coins.length + " coins · code rules only · costs " + br.costs.feePct + "% fee + " + br.costs.slippagePct + "% slippage + $" + br.costs.gasUsd + " gas per side";
-    $("btChecks").innerHTML = br.checks.map((c) => '<div>' + (c.pass ? '✅' : '❌') + ' ' + esc(c.label) + ' <span class="muted">' + esc(c.detail) + '</span></div>').join("") +
-      '<div style="margin:6px 0 10px"><b class="' + (br.passed ? 'good' : 'bad') + '">' + (br.passed ? 'Passes the code-rules test' : 'Not ready yet') + '</b></div>';
-    $("bt").innerHTML = '<tr><th>Variation</th><th>P&amp;L</th><th>Trades</th><th>Win</th><th>Avg win / loss</th><th>Drawdown</th></tr>' +
-      br.results.map((x) => '<tr><td>' + esc(x.name) + '</td><td class="nw ' + cls(x.pnlUsd) + '">' + signed(x.pnlUsd) + '</td><td>' + x.trades + '</td><td>' + Math.round(x.winRate * 100) + '%</td><td class="nw">+' + x.avgWinPct.toFixed(2) + '% / ' + x.avgLossPct.toFixed(2) + '%</td><td>' + x.maxDrawdownPct.toFixed(1) + '%</td></tr>').join("");
+    $("btNote").textContent = (bt.running ? "New run in progress · " : "") + "Last run " + time(br.ranAt) + " · " + br.days + " days (chosen on " + br.tuneDays + ", checked on " + br.checkDays + " unseen) · " + br.coins.length + " coins · code rules only";
+    const p = br.pick;
+    $("btChecks").innerHTML =
+      '<div style="margin-bottom:6px">Current bot: <b>' + esc(br.current.name) + '</b> → <span class="' + cls(br.current.full.pnlUsd) + '">' + signed(br.current.full.pnlUsd) + '</span></div>' +
+      (p ? '<div style="margin-bottom:6px">Best on tuning: <b>' + esc(p.name) + '</b> · tuning <span class="' + cls(p.tune.pnlUsd) + '">' + signed(p.tune.pnlUsd) + '</span> · unseen <span class="' + cls(p.check.pnlUsd) + '">' + signed(p.check.pnlUsd) + '</span></div>' : '') +
+      br.checks.map((c) => '<div>' + (c.pass ? '✅' : '❌') + ' ' + esc(c.label) + ' <span class="muted">' + esc(c.detail) + '</span></div>').join("") +
+      '<div style="margin:6px 0 10px"><b class="' + (br.passed ? 'good' : 'bad') + '">' + (br.passed ? 'Passes: set ' + Object.entries(br.suggestedVariables).map(([k, v]) => k + '=' + v).join(', ') : 'Nothing passes yet') + '</b></div>';
+    const rows = [...br.combos].sort((a, b) => b.full.pnlUsd - a.full.pnlUsd);
+    $("bt").innerHTML = '<tr><th>Combination</th><th>Whole period</th><th>Tuning</th><th>Unseen</th><th>Trades</th><th>Win</th></tr>' +
+      rows.map((x) => '<tr><td>' + esc(x.name) + '</td><td class="nw ' + cls(x.full.pnlUsd) + '">' + signed(x.full.pnlUsd) + '</td><td class="nw ' + cls(x.tune.pnlUsd) + '">' + signed(x.tune.pnlUsd) + '</td><td class="nw ' + cls(x.check.pnlUsd) + '">' + signed(x.check.pnlUsd) + '</td><td>' + x.full.trades + '</td><td>' + Math.round(x.full.winRate * 100) + '%</td></tr>').join("");
   }
 
   drawChart(d.equity);

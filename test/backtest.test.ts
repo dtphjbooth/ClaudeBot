@@ -4,7 +4,7 @@ process.env.APPROVAL_MODE = "off";
 import assert from "node:assert/strict";
 import { loadConfig } from "../src/config.js";
 import { buildSnapshot, type Candle } from "../src/market.js";
-import { SnapshotSeries, simulate, variants } from "../src/backtest.js";
+import { SnapshotSeries, simulate } from "../src/backtest.js";
 
 const cfg = loadConfig();
 // Deterministic random walk with occasional trends and volume bursts
@@ -67,5 +67,28 @@ console.log(`✓ costs reduce profit as expected (free $${free.pnlUsd.toFixed(2)
 const so = await simulate("so", series, cfg, costs, 200, end - 86_400_000, { stopsOnly: true });
 assert.equal(so.exitReasons["trend ended"] ?? 0, 0);
 console.log("✓ stops-only variation never sells on 'trend ended'");
-assert.equal(variants(cfg).length, 10);
+// Walk-forward window: no entries outside it
+const mid = series.get("AAA")!.candles[3000].openTime;
+const win = await simulate("win", series, cfg, costs, 200, end, { fromTime: mid, toTime: end });
+assert.ok(win.list.every((t) => t.entryTime >= mid));
+console.log(`✓ walk-forward window respected (${win.trades} trades, all after the cut)`);
+
+// Market filter blocks buys unless coin and bitcoin are both in a 1h uptrend; missing flag = blocked
+const filt = { ...cfg, marketFilter: true };
+const one = new Map([["AAA", new SnapshotSeries("AAAUSDT", makeCandles(3, 6000))]]);
+assert.equal((await simulate("nf", one, filt, costs, 200, end)).trades, 0, "no flags attached -> no buys");
+const ser = one.get("AAA")!;
+const hourly = (up: boolean) => Array.from({ length: 200 }, (_, k) => ({ openTime: Date.UTC(2026, 8, 20) + k * 3_600_000, open: 1, high: 1, low: 1, close: up ? 100 + k : 300 - k, volume: 1, closeTime: Date.UTC(2026, 8, 20) + k * 3_600_000 + 3_599_999 }));
+ser.attachTrendFlags(hourly(true), hourly(false));
+assert.equal((await simulate("btcdown", one, filt, costs, 200, end)).trades, 0, "bitcoin down -> no buys");
+ser.attachTrendFlags(hourly(true), hourly(true));
+assert.ok((await simulate("bothup", one, filt, costs, 200, end)).trades > 0, "both up -> buys allowed");
+console.log("✓ market filter: no buys when bitcoin or the coin is below its 1h average, or data is missing");
+
+// Volatility exits: stop/target scale with the coin's ATR, and confirmed exits trade less often
+const atr = await simulate("atr", series, { ...cfg, exitMode: "atr" }, costs, 200, end);
+assert.ok(atr.trades > 0);
+const conf = await simulate("conf", series, { ...cfg, exitConfirmBars: 2 }, costs, 200, end);
+assert.ok(conf.trades <= r.trades, "confirmed exits should not trade more");
+console.log(`✓ volatility exits run (${atr.trades} trades); confirmed exits trade less (${conf.trades} vs ${r.trades})`);
 console.log("\nBacktest tests passed");
