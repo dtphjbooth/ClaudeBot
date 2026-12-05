@@ -270,7 +270,7 @@ export async function simulate(
   costs: BacktestCosts | ((coin: string) => BacktestCosts),
   startCash: number,
   recentFrom: number,
-  opts: { stopsOnly?: boolean; fromTime?: number; toTime?: number; maxPositions?: number } = {},
+  opts: { stopsOnly?: boolean; fromTime?: number; toTime?: number; maxPositions?: number; sizePct?: number } = {},
 ): Promise<BtResult> {
   const fromTime = opts.fromTime ?? -Infinity;
   const toTime = opts.toTime ?? Infinity;
@@ -374,8 +374,9 @@ export async function simulate(
       if (!best || score > best.score) best = { coin, i, setup: trig.setup, score, snap };
     }
     if (!best) continue;
-    // Split the money across the free slots
-    const size = Math.min(cfg.maxTradeUsd, (cash * 0.98) / (maxPositions - open.length));
+    // Split the money across the free slots. sizePct: trade a share of the account value instead of the fixed cap.
+    const perSlot = (cash * 0.98) / (maxPositions - open.length);
+    const size = opts.sizePct ? Math.min(((cash + invested) * opts.sizePct) / 100, perSlot) : Math.min(cfg.maxTradeUsd, perSlot);
     if (size < 5) continue;
     const levels = exitLevels(cfg, best.snap);
     const side = sideOf(best.coin), gas = costFor(best.coin).gasUsd;
@@ -458,16 +459,39 @@ function summarise(name: string, list: BtTrade[], startCash: number, cash: numbe
   };
 }
 
-// ---------- 4. Strategy lab v3 ----------
-// Grid: candle size (4h, daily) x entry (trend / pullback) x bear-market switch x sentiment filter x exit style x positions (1 or 3).
-// Chosen on the first two-thirds of the period, checked on the unseen last third. Dip buys off; exits need 2-candle confirmation.
+// ---------- 4. Strategy lab v4 ----------
+// Grid: candle size (4h, daily) x entry (trend / pullback / both) x bear-market switch x sentiment filter x exit style x positions (1 or 3).
+// The pick comes from the strongest family on the first two-thirds of the period, checked on the unseen last third. Dip buys off; exits need 2-candle confirmation.
 type Lite = Omit<BtResult, "list">;
+type EntryStyle = "trend" | "pullback" | "both";
+
+export interface Family {
+  name: string;
+  profitable: number; // variations profitable over the whole period
+  total: number;
+  avgPnl: number;
+  avgTrades: number;
+  tuneProfitable: number; // what the pick is chosen on
+  avgTunePnl: number;
+  checkProfitable: number; // the unseen last third
+  avgCheckPnl: number;
+}
+
+export interface SizeRun {
+  label: string;
+  pct: number | null; // null = the current fixed cap
+  pnlUsd: number;
+  returnPct: number;
+  maxDrawdownPct: number;
+  trades: number;
+  worstLosingStreak: number;
+}
 const lite = ({ list: _l, ...r }: BtResult): Lite => r;
 
 export interface Combo {
   name: string;
   interval: string;
-  entryStyle: "trend" | "pullback";
+  entryStyle: EntryStyle;
   regimeFilter: boolean;
   sentimentFilter: boolean;
   exitMode: "fixed" | "atr";
@@ -497,7 +521,11 @@ export interface BacktestReport {
   hold: { tuneAvgPct: number; checkAvgPct: number; btcTunePct: number; btcCheckPct: number };
   combos: Combo[];
   pick: Combo | null;
-  families: { name: string; profitable: number; total: number; avgPnl: number; avgTrades: number }[];
+  pickFamily: Family | null;
+  bestSingle: Combo | null; // best single combination on the tuning period (the old way of choosing)
+  pickTradable: { tune: Lite; check: Lite } | null; // wide runs: the pick on the bot's own coins only
+  sizes: SizeRun[]; // the pick over the whole period at different trade sizes
+  families: Family[];
   pickByCoin: Record<string, { trades: number; pnlUsd: number }>;
   checks: { label: string; pass: boolean; detail: string; info?: boolean }[];
   passed: boolean;
@@ -630,8 +658,9 @@ export async function runBacktest(
     btcCheckPct: change(btcH, tuneTo, end),
   };
 
-  await progress?.("Replaying 64 combinations…");
-  const cfgFor = (iv: string, entryStyle: "trend" | "pullback", regimeFilter: boolean, sentimentFilter: boolean, exitMode: "fixed" | "atr"): Config => ({
+  const styles: EntryStyle[] = ["trend", "pullback", "both"];
+  await progress?.(`Replaying ${intervals.length * styles.length * 16} combinations…`);
+  const cfgFor = (iv: string, entryStyle: EntryStyle, regimeFilter: boolean, sentimentFilter: boolean, exitMode: "fixed" | "atr"): Config => ({
     ...cfg,
     candleInterval: iv,
     entryStyle,
@@ -647,7 +676,7 @@ export async function runBacktest(
   for (const iv of intervals) {
     const series = byInterval.get(iv);
     if (!series) continue;
-    for (const entryStyle of ["trend", "pullback"] as const)
+    for (const entryStyle of styles)
       for (const regimeFilter of [false, true])
         for (const sentimentFilter of [false, true])
           for (const exitMode of ["fixed", "atr"] as const)
@@ -657,7 +686,7 @@ export async function runBacktest(
               const check = lite(await simulate("", series, c, costFn, startCash, tuneTo, { fromTime: tuneTo, toTime: end, maxPositions }));
               const totalTrades = tune.trades + check.trades;
               combos.push({
-                name: `${iv} · ${entryStyle} · ${regimeFilter ? "bear switch" : "no bear switch"} · ${sentimentFilter ? "sentiment" : "no sentiment"} · ${exitMode === "atr" ? "volatility exits" : "fixed exits"} · ${maxPositions === 1 ? "1 position" : "3 positions"}`,
+                name: `${iv} · ${entryStyle === "both" ? "trend+pullback" : entryStyle} · ${regimeFilter ? "bear switch" : "no bear switch"} · ${sentimentFilter ? "sentiment" : "no sentiment"} · ${exitMode === "atr" ? "volatility exits" : "fixed exits"} · ${maxPositions === 1 ? "1 position" : "3 positions"}`,
                 interval: iv,
                 entryStyle,
                 regimeFilter,
@@ -673,14 +702,71 @@ export async function runBacktest(
             }
   }
 
+  // Families: candle size + entry style + exit style, across the filter/position variations
+  const famKey = (x: Combo) => `${x.interval} · ${x.entryStyle === "both" ? "trend+pullback" : x.entryStyle} · ${x.exitMode === "atr" ? "volatility exits" : "fixed exits"}`;
+  const famMap = new Map<string, Combo[]>();
+  for (const x of combos) famMap.set(famKey(x), [...(famMap.get(famKey(x)) ?? []), x]);
+  const mean = (xs: number[]) => (xs.length ? xs.reduce((p, q) => p + q, 0) / xs.length : 0);
+  const families: Family[] = [...famMap.entries()]
+    .map(([name, xs]) => ({
+      name,
+      profitable: xs.filter((x) => x.totalPnl > 0).length,
+      total: xs.length,
+      avgPnl: mean(xs.map((x) => x.totalPnl)),
+      avgTrades: mean(xs.map((x) => x.totalTrades)),
+      tuneProfitable: xs.filter((x) => x.tune.pnlUsd > 0).length,
+      avgTunePnl: mean(xs.map((x) => x.tune.pnlUsd)),
+      checkProfitable: xs.filter((x) => x.check.pnlUsd > 0).length,
+      avgCheckPnl: mean(xs.map((x) => x.check.pnlUsd)),
+    }))
+    .sort((a, b) => b.avgPnl - a.avgPnl);
+
+  // Choose by family, using the tuning period only: the family where most variations made money wins
+  // (ties go to the higher average), then its best variation with enough trades. One lucky setting can't win on its own.
   const minTune = 15;
   const eligible = combos.filter((x) => x.tune.trades >= minTune);
-  const pick = eligible.length ? eligible.reduce((a, b) => (b.tune.pnlUsd > a.tune.pnlUsd ? b : a)) : null;
-  // Per-coin results for the pick over the whole period (helps spot coins worth adding or dropping)
+  const bestSingle = eligible.length ? eligible.reduce((a, b) => (b.tune.pnlUsd > a.tune.pnlUsd ? b : a)) : null;
+  const famRank = families
+    .filter((f) => eligible.some((x) => famKey(x) === f.name))
+    .sort((a, b) => b.tuneProfitable / b.total - a.tuneProfitable / a.total || b.avgTunePnl - a.avgTunePnl);
+  const pickFamily = famRank[0] ?? null;
+  const pick = pickFamily ? eligible.filter((x) => famKey(x) === pickFamily.name).reduce((a, b) => (b.tune.pnlUsd > a.tune.pnlUsd ? b : a)) : null;
+
+  // The bot's own coins only (matters for wide runs, where research coins can flatter the numbers)
+  const tradableSet = new Set([...universe.entries()].filter(([, u]) => u.tradable).map(([k]) => k));
+  const ownSeries = (iv: string) => new Map([...byInterval.get(iv)!.entries()].filter(([k]) => tradableSet.has(k)));
   let pickByCoin: Record<string, { trades: number; pnlUsd: number }> = {};
+  let pickTradable: { tune: Lite; check: Lite } | null = null;
+  const sizes: SizeRun[] = [];
   if (pick) {
     const c = cfgFor(pick.interval, pick.entryStyle, pick.regimeFilter, pick.sentimentFilter, pick.exitMode);
-    pickByCoin = (await simulate("", byInterval.get(pick.interval)!, c, costFn, startCash, tuneTo, { fromTime: start, toTime: end, maxPositions: pick.maxPositions })).byCoin;
+    const all = byInterval.get(pick.interval)!;
+    pickByCoin = (await simulate("", all, c, costFn, startCash, tuneTo, { fromTime: start, toTime: end, maxPositions: pick.maxPositions })).byCoin;
+    const own = ownSeries(pick.interval);
+    if (opts.wide && own.size) {
+      pickTradable = {
+        tune: lite(await simulate("", own, c, costFn, startCash, tuneTo, { fromTime: start, toTime: tuneTo, maxPositions: pick.maxPositions })),
+        check: lite(await simulate("", own, c, costFn, startCash, tuneTo, { fromTime: tuneTo, toTime: end, maxPositions: pick.maxPositions })),
+      };
+    }
+    // Trade size: the same strategy over the whole period with bigger trades, one position at a time (as the live bot trades).
+    // The daily loss limit scales with the trade size.
+    await progress?.("Testing trade sizes…");
+    const sizeSeries = own.size ? own : all;
+    const basePct = (cfg.maxTradeUsd / startCash) * 100;
+    for (const pct of [null, 25, 50, 100] as const) {
+      const cc = pct ? { ...c, dailyLossLimitUsd: cfg.dailyLossLimitUsd * (pct / basePct) } : c;
+      const r = await simulate("", sizeSeries, cc, costFn, startCash, tuneTo, { fromTime: start, toTime: end, maxPositions: 1, sizePct: pct ?? undefined });
+      sizes.push({
+        label: pct ? `${pct}% of the account per trade` : `Current cap ($${Math.round(cfg.maxTradeUsd)} a trade)`,
+        pct,
+        pnlUsd: r.pnlUsd,
+        returnPct: r.returnPct,
+        maxDrawdownPct: r.maxDrawdownPct,
+        trades: r.trades,
+        worstLosingStreak: r.worstLosingStreak,
+      });
+    }
   }
   const differsByOne = (x: Combo) =>
     pick &&
@@ -689,12 +775,26 @@ export async function runBacktest(
   const neighbours = combos.filter(differsByOne);
   const goodN = neighbours.filter((x) => x.tune.pnlUsd > 0).length;
   const money = (n: number) => `${n >= 0 ? "+" : "−"}$${Math.abs(n).toFixed(2)}`;
-  const checks = pick
+  const checks: BacktestReport["checks"] = pick
     ? [
         { label: "Enough trades (30+ in total)", pass: pick.totalTrades >= 30, detail: `${pick.totalTrades} trades` },
         { label: "Profitable in the tuning period", pass: pick.tune.pnlUsd > 0, detail: `${money(pick.tune.pnlUsd)} over ${pick.tune.trades} trades` },
         { label: "Profitable on the unseen last third", pass: pick.check.pnlUsd > 0 && pick.check.trades >= 8, detail: `${money(pick.check.pnlUsd)} over ${pick.check.trades} trades` },
         { label: "Nearby combinations mostly profitable", pass: neighbours.length > 0 && goodN >= Math.ceil(neighbours.length / 2), detail: `${goodN} of ${neighbours.length}` },
+        {
+          label: "Its family holds up on the unseen third",
+          pass: !!pickFamily && pickFamily.checkProfitable >= Math.ceil(pickFamily.total / 2) && pickFamily.avgCheckPnl > 0,
+          detail: pickFamily ? `${pickFamily.checkProfitable} of ${pickFamily.total} variations profitable, average ${money(pickFamily.avgCheckPnl)}` : "no family",
+        },
+        ...(pickTradable
+          ? [
+              {
+                label: "Works on the coins the bot can trade",
+                pass: pickTradable.tune.pnlUsd + pickTradable.check.pnlUsd > 0 && pickTradable.check.pnlUsd > 0,
+                detail: `${money(pickTradable.tune.pnlUsd)} then ${money(pickTradable.check.pnlUsd)} unseen, ${pickTradable.tune.trades + pickTradable.check.trades} trades`,
+              },
+            ]
+          : []),
         {
           label: "For context: unseen third vs buy-and-hold",
           pass: pick.check.returnPct > r1(hold.checkAvgPct),
@@ -704,21 +804,6 @@ export async function runBacktest(
       ]
     : [{ label: "A combination with enough trades", pass: false, detail: `none had ${minTune}+ trades in the tuning period` }];
   const passed = checks.filter((c) => !c.info).every((c) => c.pass);
-  // Families: candle size + entry style + exit style, across the filter/position variations (robustness at a glance)
-  const famMap = new Map<string, Combo[]>();
-  for (const x of combos) {
-    const k = `${x.interval} · ${x.entryStyle} · ${x.exitMode === "atr" ? "volatility exits" : "fixed exits"}`;
-    famMap.set(k, [...(famMap.get(k) ?? []), x]);
-  }
-  const families = [...famMap.entries()]
-    .map(([name, xs]) => ({
-      name,
-      profitable: xs.filter((x) => x.totalPnl > 0).length,
-      total: xs.length,
-      avgPnl: xs.reduce((a, x) => a + x.totalPnl, 0) / xs.length,
-      avgTrades: xs.reduce((a, x) => a + x.totalTrades, 0) / xs.length,
-    }))
-    .sort((a, b) => b.avgPnl - a.avgPnl);
   return {
     ranAt: new Date().toISOString(),
     days,
@@ -732,6 +817,10 @@ export async function runBacktest(
     hold,
     combos,
     pick,
+    pickFamily,
+    bestSingle,
+    pickTradable,
+    sizes,
     families,
     pickByCoin,
     checks,
@@ -761,7 +850,7 @@ export function formatReport(r: BacktestReport): string {
   const idle = r.combos.length - top.length;
   const measured = Object.entries(r.costs).filter(([, c]) => c.measured);
   const lines = [
-    `📊 Strategy lab v3: ${r.days} days, $${Math.round(r.startCash)} start, ${r.coins.length} coins${r.wide ? ` (wide: ${r.tradableCoins.length} tradable + top Binance coins for research)` : ""}, code rules only`,
+    `📊 Strategy lab v4: ${r.days} days, $${Math.round(r.startCash)} start, ${r.coins.length} coins${r.wide ? ` (wide: ${r.tradableCoins.length} tradable + top Binance coins for research)` : ""}, code rules only`,
     `Chosen on the first ${r.tuneDays} days, checked on the last ${r.checkDays} (unseen). ${measured.length ? `Real costs measured for ${measured.length} coins` : "Default costs"}${r.fearGreedAvailable ? "" : " · Fear & Greed unavailable (sentiment tests can't buy)"}.`,
     `Buy and hold for comparison: coins avg ${pc(r.hold.tuneAvgPct)} then ${pc(r.hold.checkAvgPct)} · BTC ${pc(r.hold.btcTunePct)} then ${pc(r.hold.btcCheckPct)}`,
     "",
@@ -770,14 +859,23 @@ export function formatReport(r: BacktestReport): string {
     const p = r.pick;
     const coins = Object.entries(r.pickByCoin).sort((a, b) => b[1].pnlUsd - a[1].pnlUsd);
     lines.push(
-      `Best on the tuning period: ${p.name}`,
+      `Pick (strongest family on the tuning period): ${p.name}`,
+      r.pickFamily ? `• Family ${r.pickFamily.name}: ${r.pickFamily.tuneProfitable}/${r.pickFamily.total} variations profitable when tuning, ${r.pickFamily.checkProfitable}/${r.pickFamily.total} on the unseen third` : "",
       `• Tuning: ${money(p.tune.pnlUsd)}, ${p.tune.trades} trades, win ${(p.tune.winRate * 100).toFixed(0)}%, avg win +${p.tune.avgWinPct.toFixed(2)}% / loss ${p.tune.avgLossPct.toFixed(2)}%`,
       `• Unseen last third: ${money(p.check.pnlUsd)}, ${p.check.trades} trades, win ${(p.check.winRate * 100).toFixed(0)}%`,
       coins.length ? `• Best coins: ${coins.slice(0, 4).map(([k, v]) => `${k}${r.tradableCoins.includes(k) ? "" : "*"} ${money(v.pnlUsd)}`).join(", ")}` : "",
       coins.length > 4 ? `• Worst coins: ${coins.slice(-3).map(([k, v]) => `${k}${r.tradableCoins.includes(k) ? "" : "*"} ${money(v.pnlUsd)}`).join(", ")}` : "",
       r.wide ? "  (* = research only, not tradable by the bot on its chain)" : "",
+      r.pickTradable ? `• Bot's own coins only: ${money(r.pickTradable.tune.pnlUsd)} tuning, ${money(r.pickTradable.check.pnlUsd)} unseen (${r.pickTradable.tune.trades + r.pickTradable.check.trades} trades)` : "",
+      r.bestSingle && r.bestSingle !== p ? `• (Best single combination was ${r.bestSingle.name}: ${money(r.bestSingle.tune.pnlUsd)} tuning, ${money(r.bestSingle.check.pnlUsd)} unseen)` : "",
       "",
     );
+    if (r.sizes.length)
+      lines.push(
+        `Trade size (pick over all ${r.days} days, 1 position${r.wide ? ", bot's coins only" : ""}: P&L · worst drop from a peak · trades):`,
+        ...r.sizes.map((z) => `• ${z.label}: ${money(z.pnlUsd)} (${pc(z.returnPct)}) · −${z.maxDrawdownPct.toFixed(1)}% · ${z.trades}`),
+        "",
+      );
   }
   lines.push("Readiness:", ...r.checks.map((c) => `${c.info ? (c.pass ? "➕" : "➖") : c.pass ? "✅" : "❌"} ${c.label}: ${c.detail}`));
   lines.push(
@@ -786,7 +884,7 @@ export function formatReport(r: BacktestReport): string {
       : "→ Nothing passes yet. Don't trade real money on this strategy.",
     "",
     "Strategy families (variations profitable · average P&L · trades):",
-    ...r.families.slice(0, 4).map((f) => `${f.profitable === f.total ? "🟢" : f.profitable > f.total / 2 ? "🟡" : "🔴"} ${f.name}: ${f.profitable}/${f.total} · ${money(f.avgPnl)} · ~${Math.round(f.avgTrades)}`),
+    ...r.families.slice(0, 5).map((f) => `${f.profitable === f.total ? "🟢" : f.profitable > f.total / 2 ? "🟡" : "🔴"} ${f.name}: ${f.profitable}/${f.total} · ${money(f.avgPnl)} · ~${Math.round(f.avgTrades)}`),
     "",
     "Top 6 over the whole period:",
     ...top.slice(0, 6).map(line),

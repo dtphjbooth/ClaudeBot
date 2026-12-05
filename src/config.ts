@@ -81,6 +81,17 @@ export const CHAINS: Record<ChainName, ChainConfig> = {
       CAKE: { name: "CAKE", symbol: "CAKE", address: "0x0E09FaBB73Bd3Ade0a17ECC321fD13a19e81cE82", decimals: 18, feedSymbol: "CAKEUSDT" }, // PancakeSwap's own token
       UNI: { name: "UNI", symbol: "UNI", address: "0xBf5140A22578168FD562DCcF235E5D43A02ce9B1", decimals: 18, feedSymbol: "UNIUSDT" },
       DOT: { name: "DOT", symbol: "DOT", address: "0x7083609fCE4d1d8Dc0C979AAb8c869Ea2C873402", decimals: 18, feedSymbol: "DOTUSDT" }, // thin pools on BNB Chain: price checks will often skip it
+      // Added Dec 2026 to give the daily strategies more chances to trade. All are official Binance-Peg tokens
+      // (1:1 backed, CoinGecko-listed contracts). Pools are thinner than the majors (roughly $100k–$700k), so
+      // the per-coin cost measurement and the price/economics checks decide whether each one is worth trading.
+      LINK: { name: "LINK", symbol: "LINK", address: "0xF8A0BF9cF54Bb92F17374d9e9A321E6a111a51bD", decimals: 18, feedSymbol: "LINKUSDT" },
+      LTC: { name: "LTC", symbol: "LTC", address: "0x4338665CBB7B2485A8855A139b75D5e34AB0DB94", decimals: 18, feedSymbol: "LTCUSDT" },
+      AVAX: { name: "AVAX", symbol: "AVAX", address: "0x1CE0c2827e2eF14D5C4f29a091d735A204794041", decimals: 18, feedSymbol: "AVAXUSDT" },
+      ZEC: { name: "ZEC", symbol: "ZEC", address: "0x1Ba42e5193dfA8B03D15dd1B86a3113bbBEF8Eeb", decimals: 18, feedSymbol: "ZECUSDT" },
+      NEAR: { name: "NEAR", symbol: "NEAR", address: "0x1Fa4a73a3F0133f0025378af00236f3aBDEE5D63", decimals: 18, feedSymbol: "NEARUSDT" },
+      BCH: { name: "BCH", symbol: "BCH", address: "0x8fF795a6F4D97E7887C79beA79aba5cc76444aDf", decimals: 18, feedSymbol: "BCHUSDT" },
+      ATOM: { name: "ATOM", symbol: "ATOM", address: "0x0Eb3a705fc54725037CC9e008bDede697f62F335", decimals: 18, feedSymbol: "ATOMUSDT" },
+      FIL: { name: "FIL", symbol: "FIL", address: "0x0D8Ce2A99Bb6e3B7Db580eD848240e4a0F9aE153", decimals: 18, feedSymbol: "FILUSDT" },
       // Not included:
       //  EGLD: its Binance-Peg token trades only a few thousand dollars a day on BNB Chain
       //  BORG: SwissBorg's token lives on Ethereum/Solana; no verified BNB Chain version or Binance price feed

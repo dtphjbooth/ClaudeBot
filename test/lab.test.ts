@@ -28,11 +28,24 @@ const r = await runBacktest(cfg, assets, 120, { feePct: 0.1, slippagePct: 0.05, 
   measuredCosts: { [assets[0].name]: { feePct: 0.05, slippagePct: 0.02, gasUsd: 0.02 } },
   fearGreed,
 });
-assert.equal(r.combos.length, 64, "2 candle sizes x 2 entries x bear switch x sentiment x exits x positions");
+assert.equal(r.combos.length, 96, "2 candle sizes x 3 entries x bear switch x sentiment x exits x positions");
+assert.ok(r.combos.some((c) => c.entryStyle === "both"), "trend+pullback combined is tested");
 assert.ok(r.combos.some((c) => c.maxPositions === 3) && r.combos.some((c) => c.regimeFilter));
 assert.ok(r.checks.length >= 1 && Number.isFinite(r.hold.btcTunePct));
 assert.equal(r.costs[assets[0].name].measured, true);
-assert.ok(r.families.length === 8 && r.families.every((f) => f.total === 8), "8 families x 8 variations");
+assert.ok(r.families.length === 12 && r.families.every((f) => f.total === 8), "12 families x 8 variations");
+if (r.pick) {
+  const fam = r.pickFamily!;
+  assert.ok(r.pick.name.startsWith(fam.name.split(" · ").slice(0, 2).join(" · ")), "pick comes from the chosen family");
+  const famOf = (c: (typeof r.combos)[number]) => { const x = c.name.split(" · "); return `${x[0]} · ${x[1]} · ${x[4]}`; };
+  const live = r.families.filter((f) => r.combos.some((c) => c.tune.trades >= 15 && famOf(c) === f.name));
+  assert.equal(famOf(r.pick), fam.name, "pick belongs to its family");
+  assert.ok(live.every((f) => f.tuneProfitable / f.total <= fam.tuneProfitable / fam.total), "chosen family has the most profitable variations");
+  assert.equal(r.sizes.length, 4, "current cap + 25/50/100%");
+  assert.ok(r.sizes.every((z) => Number.isFinite(z.pnlUsd) && z.maxDrawdownPct >= 0));
+  console.log(`✓ family pick (${fam.name}) and trade sizes: ${r.sizes.map((z) => `${z.pct ?? "cap"} ${z.pnlUsd.toFixed(2)}`).join(", ")}`);
+} else console.log("(no pick on fake data: family/size checks skipped)");
+assert.equal(r.pickTradable, null, "tradable-only result is for wide runs");
 const big = await runBacktest(cfg, assets.slice(0, 1), 120, { feePct: 0.1, slippagePct: 0.05, gasUsd: 0.03 }, { capital: 2000, fearGreed });
 assert.equal(big.startCash, 2000);
 console.log("✓ capital option and strategy families");

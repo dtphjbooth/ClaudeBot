@@ -175,11 +175,16 @@ async function startBacktest(days: number, wide: boolean, capital?: number) {
         const q = await exec.quote(a, "buy", tradeSize, nativeUsd || 600);
         const tiny = await exec.quote(a, "buy", 1, nativeUsd || 600);
         const impact = Math.max(0, ((q.price - tiny.price) / tiny.price) * 100);
-        measuredCosts[a.name] = { feePct: +q.feePct.toFixed(3), slippagePct: +Math.min(impact + 0.02, 2).toFixed(3), gasUsd: +q.gasUsd.toFixed(3) };
+        measuredCosts[a.name] = { feePct: +q.feePct.toFixed(3), slippagePct: +Math.min(impact + 0.02, 5).toFixed(3), gasUsd: +q.gasUsd.toFixed(3) };
       } catch {
         /* falls back to the default assumption */
       }
     }
+    // A coin with no working on-chain route can't really be traded, so leave it out rather than assume cheap costs.
+    // (If nothing could be quoted, e.g. the RPC is down, test them all on the default costs.)
+    const quoted = activeAssets.filter((a) => measuredCosts[a.name]);
+    const labAssets = quoted.length ? quoted : activeAssets;
+    const skipped = quoted.length ? activeAssets.filter((a) => !measuredCosts[a.name]).map((a) => a.name) : [];
     let fearGreed: { t: number; v: number }[] = [];
     try {
       fearGreed = await fetchFearGreed(0);
@@ -188,14 +193,14 @@ async function startBacktest(days: number, wide: boolean, capital?: number) {
     }
     const report = await runBacktest(
       cfg,
-      activeAssets,
+      labAssets,
       days,
       { feePct: cfg.backtestFeePct, slippagePct: cfg.backtestSlippagePct, gasUsd: cfg.backtestGasUsd },
       { progress: (msg) => console.log("backtest:", msg), measuredCosts, wide, fearGreed, capital },
     );
     fs.writeFileSync(backtestFile, JSON.stringify(report));
     store.journal({ event: "backtest", days, wide, passed: report.passed, pick: report.pick?.name });
-    await tg.send(formatReport(report));
+    await tg.send(formatReport(report) + (skipped.length ? `\n\n⚠️ Left out (no working swap route to price them): ${skipped.join(", ")}` : ""));
   } catch (e) {
     await tg.send(`❌ Backtest failed: ${(e as Error).message}`);
   } finally {
@@ -296,7 +301,7 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
       const capArg = parts.find((x) => x.startsWith("capital="));
       const capital = capArg ? Math.min(Math.max(Number(capArg.split("=")[1]) || 0, 50), 1_000_000) : undefined;
       void startBacktest(days, wide, capital || undefined);
-      return `📊 Strategy lab v3 started: ${days} days, $${capital ?? cfg.paperStartUsd} start, ${activeAssets.length} coins${wide ? " + the 30 most traded Binance coins (research)" : ""}. Testing 4-hour and daily candles × trend vs pullback × bear-market switch × sentiment × fixed vs volatility exits × 1 vs 3 positions (64 combinations), with real per-coin costs and a buy-and-hold comparison. Takes several minutes${wide ? " (longer for wide)" : ""}; results will arrive here and on the dashboard.`;
+      return `📊 Strategy lab v4 started: ${days} days, $${capital ?? cfg.paperStartUsd} start, ${activeAssets.length} coins${wide ? " + the 30 most traded Binance coins (research)" : ""}. Testing 4-hour and daily candles × trend vs pullback vs both × bear-market switch × sentiment × fixed vs volatility exits × 1 vs 3 positions (96 combinations, chosen by family), then the pick at 25%, 50% and 100% trade sizes, with real per-coin costs and a buy-and-hold comparison. Takes several minutes${wide ? " (longer for wide)" : ""}; results will arrive here and on the dashboard.`;
     }
     case "/adopt": {
       if (cfg.mode !== "live") return "/adopt is for live mode (paper holdings are always tracked).";

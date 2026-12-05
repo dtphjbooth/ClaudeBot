@@ -1,6 +1,6 @@
 # AI Trader: Phase 1
 
-A crypto trend-following bot that scans **BNB, ETH, BTC, SOL, XRP, ADA, DOGE, CAKE, UNI and DOT** on BNB Chain (PancakeSwap v3), or ETH on Base (Uniswap v3). Code watches the market every few seconds. Claude is only asked when code spots a possible trend, and a hard-coded risk engine has the final say on every trade. Its wallet is a normal account you can view in MetaMask.
+A crypto trend-following bot that scans **BNB, ETH, BTC, SOL, XRP, ADA, DOGE, CAKE, UNI, DOT, LINK, LTC, AVAX, ZEC, NEAR, BCH, ATOM and FIL** on BNB Chain (PancakeSwap v3), or ETH on Base (Uniswap v3). Code watches the market every few seconds. Claude is only asked when code spots a possible trend, and a hard-coded risk engine has the final say on every trade. Its wallet is a normal account you can view in MetaMask.
 
 ```
 Scout (code)   -> candles + indicators for every coin         src/market.ts
@@ -27,11 +27,14 @@ Journal        -> every decision + reason to journal.jsonl    src/state.ts
 
 ## Strategy lab (`/backtest DAYS [wide]`)
 
-Replays past prices (default **365 days**) through the bot's real signal and exit code and compares **64 combinations**: candle size (**4-hour, daily**) × entry style (**trend** or **pullback**) × **bear-market switch** (only buy when bitcoin's daily close is above its 50-day average) × **sentiment filter** (Crypto Fear & Greed 25–90 and at least half the coins in 1-hour uptrends) × exit style (fixed or volatility-scaled) × **1 or 3 positions at once**. Exits need two-candle confirmation; dip buys are off.
+Replays past prices (default **365 days**) through the bot's real signal and exit code and compares **96 combinations**: candle size (**4-hour, daily**) × entry style (**trend**, **pullback** or **both**) × **bear-market switch** (only buy when bitcoin's daily close is above its 50-day average) × **sentiment filter** (Crypto Fear & Greed 25–90 and at least half the coins in 1-hour uptrends) × exit style (fixed or volatility-scaled) × **1 or 3 positions at once**. Exits need two-candle confirmation; dip buys are off.
 
 - **Real costs** per coin from live on-chain quotes; **buy-and-hold** comparison for context.
 - **Wide:** `/backtest 365 wide` adds the 30 most traded Binance coins as research (marked * if not tradable by the bot).
-- **No fitting the past:** chosen on the first two-thirds, checked on the unseen last third. Passes only with 30+ trades, profit in both periods and mostly profitable neighbours; the report then lists the Railway variables to set. Multi-position trading is lab-only until it proves itself.
+- **Chosen by family:** the pick comes from the family (candle × entry × exit) where most variations made money in the tuning period, so one lucky setting can't win on its own.
+- **Trade size:** the pick is replayed at the current cap and at 25%, 50% and 100% of the account per trade, with the worst drop from a peak for each.
+- **Wide runs** also show the pick on the bot's own coins only, and must pass on them.
+- **No fitting the past:** chosen on the first two-thirds, checked on the unseen last third. Passes only with 30+ trades, profit in both periods, mostly profitable neighbours and a family that holds up unseen; the report then lists the Railway variables to set. Multi-position trading is lab-only until it proves itself.
 
 Sentiment data: Crypto Fear & Greed Index by [alternative.me](https://alternative.me/crypto/fear-and-greed-index/).
 
