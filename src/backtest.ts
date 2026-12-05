@@ -866,7 +866,7 @@ export async function runBacktest(
     ].filter((x) => x.count > 0);
     const graded = variants.slice(2);
     const targetEffect = [
-      { label: "current (capped)", avgTune: mean(variants.slice(0, 2).map((v) => v.tune.pnlUsd)), avgCheck: mean(variants.slice(0, 2).map((v) => v.check.pnlUsd)) },
+      { label: `current settings (${cfg.atrTargetMult > 0 ? cfg.atrTargetMult + "×" : "no target"}, trail ${cfg.atrTrailMult}×${cfg.uncappedExits ? "" : ", capped"})`, avgTune: mean(variants.slice(0, 2).map((v) => v.tune.pnlUsd)), avgCheck: mean(variants.slice(0, 2).map((v) => v.check.pnlUsd)) },
       ...[4, 6, 8, 0].map((t) => {
         const xs = graded.filter((v) => v.targetMult === t);
         return { label: t === 0 ? "no target" : `target ${t}×`, avgTune: mean(xs.map((v) => v.tune.pnlUsd)), avgCheck: mean(xs.map((v) => v.check.pnlUsd)) };
