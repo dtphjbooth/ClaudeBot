@@ -135,7 +135,8 @@ export function loadConfig() {
     throw new Error(`TRADING_MODE=live also requires I_UNDERSTAND_REAL_MONEY=yes`);
   }
 
-  const approvalMode = str("APPROVAL_MODE", "telegram") as ApprovalMode;
+  // Paper trades buy and sell by themselves; live mode asks you before each buy until you set APPROVAL_MODE=off
+  const approvalMode = str("APPROVAL_MODE", mode === "paper" ? "off" : "telegram") as ApprovalMode;
   if (approvalMode !== "telegram" && approvalMode !== "off") throw new Error(`APPROVAL_MODE must be "telegram" or "off"`);
 
   // Discovery is on by default in paper mode and off by default in live mode. Setting TOKEN_MODE overrides either.

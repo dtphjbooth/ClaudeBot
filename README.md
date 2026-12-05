@@ -91,7 +91,7 @@ At startup (once prices are in) and every hour, the bot compares the wallet's re
 | Variable | Values | What it does |
 |---|---|---|
 | `TRADING_MODE` | `paper` / `live` | Paper simulates fills from real on-chain quotes. Live also needs `I_UNDERSTAND_REAL_MONEY=yes`. |
-| `APPROVAL_MODE` | `telegram` / `off` | `telegram`: every buy waits for your YES. `off`: fully automatic. |
+| `APPROVAL_MODE` | `telegram` / `off` | `telegram`: every buy waits for your YES. `off`: fully automatic. Default: off in paper, telegram in live. |
 | `TOKEN_MODE` | `whitelist` / `discover` | `discover` adds new coins that pass the safety funnel (default in paper mode). |
 | `KILL_SWITCH` | `true` / `false` | Stops all trading at once. |
 
@@ -124,7 +124,7 @@ Create one at console.anthropic.com → `ANTHROPIC_API_KEY`. Set a monthly spend
 
 ### 4. Railway
 1. New Project → Deploy from GitHub repo → pick this **private** repo.
-2. Variables: add everything from `.env.example`. Start with `CHAIN=bnb`, `TRADING_MODE=paper` and `APPROVAL_MODE=telegram`.
+2. Variables: add everything from `.env.example`. Start with `CHAIN=bnb` and `TRADING_MODE=paper` (paper trades automatically; live asks before each buy).
 3. Add a **Volume** mounted at `/data`. **Without it, cash, positions, P&L and the trade log reset on every deploy.** The bot warns you in Telegram at startup if no volume is attached, and says "History restored" when it is.
 4. Railway runs `npm run build` and then `npm start`. Watch the logs; you should get a "Bot started" message in Telegram.
 
