@@ -2,7 +2,7 @@
 // Every POLL_SEC: code scans every coin -> triggers -> best candidate goes to the AI -> policy -> risk -> (approval) -> execute -> journal.
 // One position at a time across all coins (Kiyoro): while holding, the scan for new buys doesn't run.
 import { loadConfig, type Asset } from "./config.js";
-import { fetchCandles, buildSnapshot, uptrend1h, uptrendDaily, fetchFearGreed, type Snapshot } from "./market.js";
+import { fetchCandles, buildSnapshot, uptrend1h, uptrendDaily, fetchFearGreed, fetchLivePrices, type Snapshot } from "./market.js";
 import { checkTriggers, nearMiss, exitLevels, type Trigger } from "./triggers.js";
 import { Judge, type Verdict } from "./judge.js";
 import { decide } from "./policy.js";
@@ -170,10 +170,11 @@ async function startBacktest(days: number, wide: boolean) {
     const measuredCosts: Record<string, { feePct: number; slippagePct: number; gasUsd: number }> = {};
     for (const a of activeAssets) {
       try {
+        // Price impact = how much worse a normal-sized buy fills than a tiny one (both include the same pool fees)
         const q = await exec.quote(a, "buy", cfg.maxTradeUsd, nativeUsd || 600);
-        const feed = lastPrice[a.name];
-        const impact = feed ? Math.max(0, (Math.abs(q.price - feed) / feed) * 100 - q.feePct) : cfg.backtestSlippagePct;
-        measuredCosts[a.name] = { feePct: +q.feePct.toFixed(3), slippagePct: +Math.min(impact, 2).toFixed(3), gasUsd: +q.gasUsd.toFixed(3) };
+        const tiny = await exec.quote(a, "buy", 1, nativeUsd || 600);
+        const impact = Math.max(0, ((q.price - tiny.price) / tiny.price) * 100);
+        measuredCosts[a.name] = { feePct: +q.feePct.toFixed(3), slippagePct: +Math.min(impact + 0.02, 2).toFixed(3), gasUsd: +q.gasUsd.toFixed(3) };
       } catch {
         /* falls back to the default assumption */
       }
@@ -560,7 +561,14 @@ async function tick() {
     if (r.status === "fulfilled") snapByFeed[feedList[i]] = r.value;
     else store.journal({ event: "data_error", feed: feedList[i], error: (r.reason as Error).message });
   });
-  if (snapByFeed[cfg.chain.nativeFeedSymbol]) nativeUsd = snapByFeed[cfg.chain.nativeFeedSymbol].price;
+  // Live prices: stops, trailing stops and price-safety checks use the current price, not the last completed candle
+  try {
+    const live = await fetchLivePrices(Object.keys(snapByFeed));
+    for (const [f, sn] of Object.entries(snapByFeed)) if (live[f]) sn.live_price = live[f];
+  } catch (e) {
+    store.journal({ event: "data_error", feed: "live prices", error: (e as Error).message });
+  }
+  if (snapByFeed[cfg.chain.nativeFeedSymbol]) nativeUsd = snapByFeed[cfg.chain.nativeFeedSymbol].live_price ?? snapByFeed[cfg.chain.nativeFeedSymbol].price;
   // Bigger picture and sentiment: always fetched (cached) so Claude sees them; the filters decide whether they block buys
   const btcUp = await trend1h("BTCUSDT");
   const ups: (boolean | undefined)[] = [];
@@ -580,7 +588,7 @@ async function tick() {
   for (const a of activeAssets) {
     const sn = snapByFeed[a.feedSymbol];
     if (sn) {
-      lastPrice[a.name] = sn.price;
+      lastPrice[a.name] = sn.live_price ?? sn.price;
       lastSnaps[a.name] = sn;
     }
   }
@@ -611,6 +619,7 @@ async function tick() {
     }
     clearDataHalt();
     store.mark(lastPrice);
+    if (snap.live_price) snap = { ...snap, price: snap.live_price }; // manage the position on the current price
     if (snap.price > st.position.peakPrice) {
       st.position.peakPrice = snap.price;
       store.save();

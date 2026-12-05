@@ -113,4 +113,14 @@ assert.ok(peak <= 3, `at most 3 open, saw ${peak}`);
 const single = await simulate("single", series, cfg, costs, 200, end, { maxPositions: 1 });
 assert.ok(multi.trades >= single.trades, "more slots -> at least as many trades");
 console.log(`✓ up to 3 positions at once (peak ${peak} open, ${multi.trades} trades vs ${single.trades} with one slot)`);
+// Intrabar stops: a stop-loss exit fills at the stop level (or the open, after a gap), not at a later candle close
+const stops = r.list.filter((t) => t.reason === "stop loss hit");
+for (const t of stops) {
+  const raw = t.exit / (1 - 0.0015); // undo the sell-side fee+slippage
+  const stopLevel = t.entry * (1 - cfg.stopLossPct / 100);
+  assert.ok(raw <= stopLevel + 1e-9, "fills at or below the stop level");
+  const c = series.get(t.coin)!.candles.find((x) => x.openTime === t.exitTime)!;
+  assert.ok(Math.abs(raw - Math.min(c.open, stopLevel)) < 1e-6, "exactly min(open, stop)");
+}
+console.log(`✓ stop losses fill at the stop level within the candle (${stops.length} checked)`);
 console.log("\nBacktest tests passed");

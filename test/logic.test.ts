@@ -89,6 +89,11 @@ t("trailing stop waits until the trade is up 1.5%, then sells on a 1.2% dip from
   assert.equal(at(101.2, 102), "none"); // only 0.78% below the peak
 });
 t("on-chain price far from feed is vetoed", () => assert.equal(checkRisk({ ...prop, quotedPrice: snap.price * 1.02 }, st(), snap, cfg).ok, false));
+t("price check uses the live price, not the last completed candle", () => {
+  const moved = { ...snap, live_price: snap.price * 1.02 }; // market moved 2% since the candle closed
+  assert.equal(checkRisk({ ...prop, quotedPrice: snap.price * 1.02 }, st(), moved, cfg).ok, true);
+  assert.equal(checkRisk({ ...prop, quotedPrice: snap.price }, st(), moved, cfg).ok, false);
+});
 t("second position is vetoed", () => {
   const s = st(); s.position = { asset: "ETH", entryPrice: 1, peakPrice: 1, baseAmount: 1, costUsd: 1, openedAt: "" };
   assert.equal(checkRisk(prop, s, snap, cfg).ok, false);

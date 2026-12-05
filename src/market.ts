@@ -103,6 +103,7 @@ export interface Snapshot {
   dist_to_20bar_high_pct: number;
   dist_to_20bar_low_pct: number;
   data_age_sec: number;
+  live_price?: number; // current price (the indicators above use the last COMPLETED candle; stops and safety checks use this)
   // Bigger-picture direction (set when the market filter is used): close above the 50-period EMA on 1-hour candles
   coin_1h_uptrend?: boolean;
   btc_1h_uptrend?: boolean;
@@ -188,4 +189,14 @@ export function uptrendDaily(daily: Candle[]): boolean | undefined {
   if (done.length < 60) return undefined;
   const closes = done.map((c) => c.close);
   return closes[closes.length - 1] > ema(closes, 50)[closes.length - 1];
+}
+
+// Current prices for several symbols in one call (the latest trade, not the last completed candle)
+export async function fetchLivePrices(symbols: string[]): Promise<Record<string, number>> {
+  if (!symbols.length) return {};
+  const url = `https://data-api.binance.vision/api/v3/ticker/price?symbols=${encodeURIComponent(JSON.stringify(symbols))}`;
+  const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+  if (!res.ok) throw new Error(`live prices ${res.status}`);
+  const rows = (await res.json()) as { symbol: string; price: string }[];
+  return Object.fromEntries(rows.map((r) => [r.symbol, Number(r.price)]));
 }

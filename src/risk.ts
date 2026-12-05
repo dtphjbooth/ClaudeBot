@@ -39,7 +39,8 @@ export function checkRisk(p: TradeProposal, s: BotState, snap: Snapshot, cfg: Co
   if (snap.data_age_sec > maxAge) return { ok: false, rule: `stale data (${snap.data_age_sec}s old)` };
 
   // Price sanity: the on-chain quote must agree with the market feed
-  const impact = Math.abs((p.quotedPrice - snap.price) / snap.price) * 100;
+  const ref = snap.live_price ?? snap.price; // current price, not the last completed candle
+  const impact = Math.abs((p.quotedPrice - ref) / ref) * 100;
   const tolerance = p.priceTolerancePct ?? cfg.maxPriceImpactPct + 0.3;
   if (impact > tolerance) return { ok: false, rule: `on-chain price is ${impact.toFixed(2)}% off the market feed` };
 

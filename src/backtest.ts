@@ -317,6 +317,27 @@ export async function simulate(
       const s = series.get(p.coin)!;
       const i = index.get(p.coin)!.get(now);
       if (i === undefined || i < 120 || i + 1 >= s.length) continue;
+      const c = s.candles[i];
+      // Intrabar: did this candle's low hit the stop, or its high hit the target? (the live bot checks every 20 seconds)
+      if (c.openTime >= p.entryTime) {
+        const stopPx = p.entryPrice * (1 - (p.stopLossPct ?? cfg.stopLossPct) / 100);
+        const tpPx = p.entryPrice * (1 + (p.takeProfitPct ?? cfg.takeProfitPct) / 100);
+        let hit: { px: number; reason: string } | null = null;
+        if (c.low <= stopPx) hit = { px: Math.min(c.open, stopPx), reason: "stop loss hit" }; // a gap down fills at the open
+        else if (c.high >= tpPx) hit = { px: Math.max(c.open, tpPx), reason: "take profit hit" };
+        if (hit) {
+          const pnl = close(p, hit.px, c.openTime, hit.reason);
+          open.splice(k, 1);
+          dayPnl += pnl;
+          losingRun = pnl < 0 ? losingRun + 1 : 0;
+          lastTradeAt = c.openTime;
+          if (-dayPnl >= cfg.dailyLossLimitUsd || losingRun >= cfg.maxConsecutiveLosses) {
+            haltedDay = d;
+            losingRun = 0;
+          }
+          continue;
+        }
+      }
       const snap = s.at(i);
       if (snap.price > p.peakPrice) p.peakPrice = snap.price;
       const trig = checkTriggers(snap, p, cfg);
@@ -713,7 +734,8 @@ export function formatReport(r: BacktestReport): string {
   const money = (n: number) => `${n >= 0 ? "+" : "−"}$${Math.abs(n).toFixed(2)}`;
   const pc = (n: number) => (Number.isFinite(n) ? `${n >= 0 ? "+" : ""}${n.toFixed(1)}%` : "?");
   const line = (x: Combo) => `${x.totalPnl > 0 ? "🟢" : "🔴"} ${x.name}: ${money(x.totalPnl)} (${x.totalTrades} trades, win ${(x.totalWinRate * 100).toFixed(0)}%)`;
-  const top = [...r.combos].sort((a, b) => b.totalPnl - a.totalPnl);
+  const top = r.combos.filter((x) => x.totalTrades > 0).sort((a, b) => b.totalPnl - a.totalPnl);
+  const idle = r.combos.length - top.length;
   const measured = Object.entries(r.costs).filter(([, c]) => c.measured);
   const lines = [
     `📊 Strategy lab v3: ${r.days} days, ${r.coins.length} coins${r.wide ? ` (wide: ${r.tradableCoins.length} tradable + top Binance coins for research)` : ""}, code rules only`,
@@ -742,7 +764,8 @@ export function formatReport(r: BacktestReport): string {
     "",
     "Top 6 over the whole period:",
     ...top.slice(0, 6).map(line),
-    `Worst: ${line(top[top.length - 1])}`,
+    top.length ? `Worst: ${line(top[top.length - 1])}` : "",
+    idle ? `(${idle} combinations made no trades)` : "",
   );
   return lines.filter((l) => l !== "").join("\n").replace(/\nReadiness:/, "\n\nReadiness:").replace(/\nTop 6/, "\n\nTop 6");
 }
