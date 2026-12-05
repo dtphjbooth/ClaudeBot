@@ -61,9 +61,15 @@ t("entry needs the AI: no answer means hold", () => {
 t("confident trending verdict passes policy", () => {
   assert.equal(decide({ kind: "entry_candidate", reason: "" }, goodBuy, cfg).action, "buy");
 });
-t("low confidence or ranging regime is held", () => {
+t("low confidence is held; ranging is held unless it's a breakout", () => {
   assert.equal(decide({ kind: "entry_candidate", reason: "" }, { ...goodBuy, action_confidence: 0.5 }, cfg).action, "hold");
-  assert.equal(decide({ kind: "entry_candidate", reason: "" }, { ...goodBuy, regime: "ranging" }, cfg).action, "hold");
+  assert.equal(decide({ kind: "entry_candidate", reason: "momentum" }, { ...goodBuy, regime: "ranging" }, cfg).action, "hold");
+  assert.equal(decide({ kind: "entry_candidate", reason: "breakout above 20-bar high" }, { ...goodBuy, regime: "ranging" }, cfg).action, "buy");
+  assert.equal(decide({ kind: "entry_candidate", reason: "breakout" }, { ...goodBuy, regime: "chaotic" }, cfg).action, "hold");
+});
+t("breakout on 1.3x volume now triggers", () => {
+  const b = series([...calm, 3020], 1.3);
+  assert.equal(checkTriggers(buildSnapshot("X", b), null, cfg).kind, "entry_candidate");
 });
 t("AI down on an exit signal flattens to safety", () => {
   assert.equal(decide({ kind: "exit_candidate", reason: "" }, null, cfg).action, "sell");
@@ -96,7 +102,7 @@ t("pause blocks entries but not protective exits", () => {
   assert.equal(checkRisk({ ...prop, side: "sell", isProtectiveExit: true }, s, snap, cfg).ok, true);
 });
 t("route fees count in the economics check", () => {
-  assert.equal(checkRisk({ ...prop, feePct: 0.5 }, st(), snap, cfg).ok, true); // two 0.25% hops: fine vs a 4% target
+  assert.equal(checkRisk({ ...prop, feePct: 0.3 }, st(), snap, cfg).ok, true); // 0.05% + 0.25% hops: fine vs a 2% target
   assert.equal(checkRisk({ ...prop, feePct: 1.0 }, st(), snap, cfg).ok, false); // a 1% pool: too costly
 });
 t("all 7 coins load on BNB Chain; XLM is refused", () => {

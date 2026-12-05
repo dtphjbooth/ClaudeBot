@@ -14,12 +14,14 @@ export function decide(trigger: Trigger, verdict: Verdict | null, cfg: Config): 
     // No answer from the AI means nothing passes.
     if (!verdict) return { action: "hold", why: "AI unavailable, entries need its confirmation" };
     if (verdict.data_problem > 0.5) return { action: "hold", why: `AI flagged a likely data problem (${verdict.data_problem})` };
-    if (verdict.regime !== "trending_up") return { action: "hold", why: `regime is ${verdict.regime}, not trending_up` };
+    const regimeOk =
+      verdict.regime === "trending_up" || (cfg.allowRangingBreakouts && verdict.regime === "ranging" && trigger.reason.startsWith("breakout"));
+    if (!regimeOk) return { action: "hold", why: `regime is ${verdict.regime}` };
     if (verdict.setup_score < cfg.minSetupScore) return { action: "hold", why: `setup score ${verdict.setup_score} < ${cfg.minSetupScore}` };
     if (verdict.action !== "buy") return { action: "hold", why: `AI action is ${verdict.action}` };
     if (verdict.action_confidence < cfg.minBuyConfidence)
       return { action: "hold", why: `confidence ${verdict.action_confidence} < ${cfg.minBuyConfidence}` };
-    if (verdict.trend_exhausted > 0.5) return { action: "hold", why: `move looks exhausted (${verdict.trend_exhausted})` };
+    if (verdict.trend_exhausted > cfg.maxExhaustion) return { action: "hold", why: `move looks exhausted (${verdict.trend_exhausted})` };
     return { action: "buy", why: `trend confirmed: ${trigger.reason}` };
   }
 

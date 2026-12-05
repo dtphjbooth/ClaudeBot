@@ -29,10 +29,13 @@ export function checkTriggers(snap: Snapshot, position: Position | null, cfg: Co
   // Chaos filter: judged on the bars BEFORE the signal, otherwise every breakout bar would block itself
   if (snap.atr_percentile_before_bar >= 90) return { kind: "none", reason: "market already in top-10% volatility, too chaotic to enter" };
 
-  const breakout = snap.price > snap.high_20bar && snap.volume_vs_20bar_avg >= 1.5 && snap.ema_stack !== "bearish";
-  if (breakout) return { kind: "entry_candidate", reason: "breakout above 20-bar high on 1.5x+ volume" };
+  const breakout = snap.price > snap.high_20bar && snap.volume_vs_20bar_avg >= cfg.breakoutVolumeMult && snap.ema_stack !== "bearish";
+  if (breakout) return { kind: "entry_candidate", reason: `breakout above 20-bar high on ${snap.volume_vs_20bar_avg}x volume` };
 
-  const momentum = snap.ema_stack === "bullish" && snap.return_15bars_pct > Math.max(0.6, 1.5 * snap.atr_14_pct) && snap.rsi_14 < 75;
+  const momentum =
+    snap.ema_stack === "bullish" &&
+    snap.return_15bars_pct > Math.max(cfg.momentumMinPct, cfg.momentumAtrMult * snap.atr_14_pct) &&
+    snap.rsi_14 < 75;
   if (momentum) return { kind: "entry_candidate", reason: "bullish EMA stack with strong 15-bar momentum" };
 
   return { kind: "none", reason: "no entry signal" };

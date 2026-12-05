@@ -166,29 +166,39 @@ export function loadConfig() {
     // Loop timing
     pollSec: num("POLL_SEC", 20), // how often code re-checks the market
     candleInterval: str("CANDLE_INTERVAL", "1m"),
-    aiCooldownSec: num("AI_COOLDOWN_SEC", 300), // min gap between AI buy questions about the same coin
+    aiCooldownSec: num("AI_COOLDOWN_SEC", 120), // min gap between AI buy questions about the same coin
     exitAiCooldownSec: num("EXIT_AI_COOLDOWN_SEC", 180), // min gap between AI sell questions while holding (stops still run every tick)
 
     // Hard risk limits (USD)
     maxTradeUsd: num("MAX_TRADE_USD", 50),
     maxPositionUsd: num("MAX_POSITION_USD", 100),
-    dailyLossLimitUsd: num("DAILY_LOSS_LIMIT_USD", 20),
+    dailyLossLimitUsd: num("DAILY_LOSS_LIMIT_USD", 10),
     maxTradesPerDay: num("MAX_TRADES_PER_DAY", 10),
     maxConsecutiveLosses: num("MAX_CONSECUTIVE_LOSSES", 3),
     maxSlippagePct: num("MAX_SLIPPAGE_PCT", 0.5),
     maxPriceImpactPct: num("MAX_PRICE_IMPACT_PCT", 0.5),
-    tradeCooldownSec: num("TRADE_COOLDOWN_SEC", 600),
+    tradeCooldownSec: num("TRADE_COOLDOWN_SEC", 180),
     maxGasUsd: num("MAX_GAS_USD", 1),
 
     // Exits handled by code alone (no AI needed)
-    stopLossPct: num("STOP_LOSS_PCT", 2),
-    takeProfitPct: num("TAKE_PROFIT_PCT", 4),
-    trailingStopPct: num("TRAILING_STOP_PCT", 1.5),
+    stopLossPct: num("STOP_LOSS_PCT", 1),
+    takeProfitPct: num("TAKE_PROFIT_PCT", 2),
+    trailingStopPct: num("TRAILING_STOP_PCT", 0.8),
 
     // Policy thresholds on the AI's answers
-    minBuyConfidence: num("MIN_BUY_CONFIDENCE", 0.65),
-    minSetupScore: num("MIN_SETUP_SCORE", 2),
+    minBuyConfidence: num("MIN_BUY_CONFIDENCE", 0.55),
+    minSetupScore: num("MIN_SETUP_SCORE", 1),
     minSellConfidence: num("MIN_SELL_CONFIDENCE", 0.6),
+    maxExhaustion: num("MAX_EXHAUSTION", 0.65), // block buys if the AI thinks the move is this likely to be spent
+    allowRangingBreakouts: bool("ALLOW_RANGING_BREAKOUTS", true), // accept breakouts when the AI calls the regime "ranging"
+
+    // Code triggers (the funnel before any AI call)
+    breakoutVolumeMult: num("BREAKOUT_VOLUME_MULT", 1.2), // breakout needs this much more volume than normal
+    momentumAtrMult: num("MOMENTUM_ATR_MULT", 1.2), // momentum needs a 15-bar move this many times the coin's volatility
+    momentumMinPct: num("MOMENTUM_MIN_PCT", 0.4), // ...and at least this % move
+
+    // Economics: round-trip fees + gas must be under this fraction of the take-profit target
+    maxCostVsTarget: num("MAX_COST_VS_TARGET", 0.5),
 
     // Paper trading starting balance (in quote stablecoin)
     paperStartUsd: num("PAPER_START_USD", 200),

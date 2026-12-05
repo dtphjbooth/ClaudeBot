@@ -48,7 +48,7 @@ export function checkRisk(p: TradeProposal, s: BotState, snap: Snapshot, cfg: Co
   // Economics: round-trip fees + gas must be small next to the expected move (use the take-profit target)
   const poolFeePct = p.feePct * 2; // round trip
   const gasPct = ((p.gasUsd * 2) / p.usdValue) * 100;
-  if (poolFeePct + gasPct > cfg.takeProfitPct / 3)
+  if (poolFeePct + gasPct > cfg.takeProfitPct * cfg.maxCostVsTarget)
     return { ok: false, rule: `fees+gas ${(poolFeePct + gasPct).toFixed(2)}% too big vs ${cfg.takeProfitPct}% target` };
 
   return { ok: true };
