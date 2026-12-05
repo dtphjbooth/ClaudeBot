@@ -24,6 +24,8 @@ function fake(judge: Judge, opts: { failKey?: string; badModelKey?: string } = {
         calls.push(q);
         assert.equal(req.tools, undefined, "no forced tool use");
         assert.equal(req.output_config.format.type, "json_schema");
+        assert.equal(req.output_config.effort, "low");
+        assert.ok(req.max_tokens >= 1000, "room for thinking");
         assert.equal(req.output_config.format.schema.additionalProperties, false);
         const key = Object.keys(answers).find((k) => q.includes(k))!;
         if (key === opts.failKey) throw new Error("overloaded");

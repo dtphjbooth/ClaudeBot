@@ -24,7 +24,7 @@ export type JudgeResult =
 // --- The question battery. Each one asks exactly one thing. ---
 type Question = { key: string; prompt: string; schema: Record<string, unknown> };
 const prob = { type: "number", description: "A probability between 0 and 1" };
-const reason = { type: "string", description: "One short sentence. For the log only." };
+const reason = { type: "string", description: "One short sentence, under 25 words. For the log only." };
 
 const QUESTIONS: Question[] = [
   {
@@ -86,10 +86,11 @@ export class Judge {
   private async askOne(q: Question, state: string): Promise<{ input: Record<string, unknown>; model: string }> {
     const body = {
       model: this.cfg.model,
-      max_tokens: 300,
+      max_tokens: this.cfg.aiMaxTokens, // headroom for the model's built-in thinking; you only pay for tokens used
       system: this.system(),
       messages: [{ role: "user" as const, content: `QUESTION: ${q.prompt}\n\nSTATE:\n${state}\n\nReply with the JSON answer only.` }],
       output_config: {
+        effort: this.cfg.aiEffort, // "low" suits short, narrow questions and keeps cost down
         format: {
           type: "json_schema",
           schema: { type: "object", properties: q.schema, required: Object.keys(q.schema), additionalProperties: false },
@@ -98,7 +99,8 @@ export class Judge {
     };
     // output_config may be newer than this SDK's type definitions, so the body is passed through as-is.
     const res = (await this.client.messages.create(body as unknown as Anthropic.MessageCreateParamsNonStreaming)) as Anthropic.Message;
-    if (res.stop_reason === "refusal" || res.stop_reason === "max_tokens") throw new MalformedError(`${q.key}: stopped early (${res.stop_reason})`);
+    if (res.stop_reason === "refusal" || res.stop_reason === "max_tokens")
+      throw new MalformedError(`${q.key}: stopped early (${res.stop_reason}, ${res.usage?.output_tokens ?? "?"} output tokens)`);
     const block = res.content.find((b) => b.type === "text");
     if (!block || block.type !== "text") throw new MalformedError(`${q.key}: no answer returned`);
     let input: Record<string, unknown>;

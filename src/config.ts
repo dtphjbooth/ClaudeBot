@@ -151,6 +151,8 @@ export function loadConfig() {
     model: str("CLAUDE_MODEL", "claude-sonnet-5-5"),
     // Exact model version your thresholds were tuned on. Empty = pin to the first version that answers.
     modelPin: process.env.CLAUDE_MODEL_PIN || null,
+    aiEffort: str("AI_EFFORT", "low") as "low" | "medium" | "high",
+    aiMaxTokens: num("AI_MAX_TOKENS", 2000),
     maxAiFailures: num("AI_MAX_CONSECUTIVE_FAILURES", 3),
     maxTickErrors: num("MAX_CONSECUTIVE_ERRORS", 5),
     calibrationHorizonMin: num("CALIBRATION_HORIZON_MIN", 15),
