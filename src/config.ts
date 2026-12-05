@@ -168,7 +168,11 @@ export function loadConfig() {
     telegramChatId: process.env.TELEGRAM_CHAT_ID?.trim() || undefined,
     approvalTimeoutSec: num("APPROVAL_TIMEOUT_SEC", 120),
 
-    dataDir: str("DATA_DIR", "./data"),
+    // Where state, the trade log and the journal live. On Railway this MUST be an attached volume,
+    // or everything resets on each deploy. Railway sets RAILWAY_VOLUME_MOUNT_PATH when a volume is attached.
+    dataDir: str("DATA_DIR", process.env.RAILWAY_VOLUME_MOUNT_PATH || "./data"),
+    onRailway: Boolean(process.env.RAILWAY_ENVIRONMENT || process.env.RAILWAY_PROJECT_ID || process.env.RAILWAY_SERVICE_ID),
+    railwayVolumePath: process.env.RAILWAY_VOLUME_MOUNT_PATH || null,
 
     // Loop timing
     pollSec: num("POLL_SEC", 20), // how often code re-checks the market

@@ -190,14 +190,23 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
       const pos = st.position;
       const b = pos ? await exec.balances(st, assetByName(pos.asset)).catch(() => null) : await exec.balances(st, activeAssets[0]).catch(() => null);
       const prices = activeAssets.map((a) => `${a.name} $${lastPrice[a.name]?.toPrecision(5) ?? "?"}`).join(" | ");
+      const tot = store.totals();
+      const posValue = pos && lastPrice[pos.asset] ? pos.baseAmount * lastPrice[pos.asset] : 0;
+      const equity = b ? b.quote + posValue : null;
+      const since = new Date(st.startedAt).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
       return [
         `Mode: ${cfg.mode} | ${cfg.chain.name} (${cfg.chain.dexName}) | Approval: ${cfg.approvalMode}`,
         `Coins: ${activeAssets.map((a) => a.name).join(", ")}`,
         `Position: ${pos ? `${pos.baseAmount.toPrecision(6)} ${pos.asset} @ $${pos.entryPrice.toPrecision(6)} (now $${lastPrice[pos.asset]?.toPrecision(6) ?? "?"})` : "flat"}`,
         b ? `Cash: ${b.quote.toFixed(2)} ${cfg.chain.quote.symbol}` : "Cash: unavailable",
+        equity != null && cfg.mode === "paper"
+          ? `Account value: $${equity.toFixed(2)} (${equity >= cfg.paperStartUsd ? "+" : "−"}$${Math.abs(equity - cfg.paperStartUsd).toFixed(2)} vs $${cfg.paperStartUsd} start)`
+          : "",
+        `Total since ${since}: P&L ${tot.pnl >= 0 ? "+" : "−"}$${Math.abs(tot.pnl).toFixed(2)} over ${tot.trades} closed trades${tot.trades ? ` (${Math.round((tot.wins / tot.trades) * 100)}% won)` : ""}`,
         `Today: P&L $${st.realizedPnlTodayUsd.toFixed(2)}, ${st.tradesToday} trades`,
         `Paused: ${st.paused} | Halted: ${st.haltedReason ?? "no"} | Kill switch: ${cfg.killSwitch}`,
         `Model pin: ${st.pinnedModel ?? "not set yet"}`,
+        storageWarning() ?? "",
         prices,
       ].join("\n");
     }
@@ -205,6 +214,16 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
       return "Commands: /status /scan /discover /backtest DAYS /testbuy COIN /stop /resume /clearhalt /calibration /repin";
   }
 });
+
+// On Railway, history only survives a redeploy if DATA_DIR is on an attached volume
+function storageWarning(): string | null {
+  if (!cfg.onRailway) return null;
+  const onVolume = cfg.railwayVolumePath && (cfg.dataDir === cfg.railwayVolumePath || cfg.dataDir.startsWith(cfg.railwayVolumePath + "/"));
+  if (onVolume) return null;
+  return cfg.railwayVolumePath
+    ? `⚠️ Storage: DATA_DIR is ${cfg.dataDir} but the volume is mounted at ${cfg.railwayVolumePath}. History will reset on every deploy. Set DATA_DIR=${cfg.railwayVolumePath} (or delete DATA_DIR).`
+    : "⚠️ Storage: no Railway volume attached. Cash, positions and P&L reset on every deploy. Attach a volume at /data.";
+}
 
 function discoveryFactsLine(asset: Asset) {
   const f = discovery?.factsFor(asset.name);
@@ -573,6 +592,13 @@ async function main() {
         : { on: false },
   });
   await tg.send(`⏳ Starting up (${cfg.mode}, ${cfg.chain.name}). Checking coins on-chain...`);
+  const warn = storageWarning();
+  if (warn) await tg.send(warn);
+  else if (store.freshStart) await tg.send("🗂 No saved history found: starting a fresh account. (Expected on the first run after attaching storage.)");
+  else {
+    const tot = store.totals();
+    await tg.send(`🗂 History restored: ${tot.trades} closed trades, total P&L ${tot.pnl >= 0 ? "+" : "−"}$${Math.abs(tot.pnl).toFixed(2)}${s().position ? `, holding ${s().position!.asset}` : ""}.`);
+  }
 
   // Check every coin's token contract on-chain before trading anything
   const { ok, problems } = await exec.verifyAssets(cfg.assets);

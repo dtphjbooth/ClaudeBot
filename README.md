@@ -80,7 +80,7 @@ Create one at console.anthropic.com → `ANTHROPIC_API_KEY`. Set a monthly spend
 ### 4. Railway
 1. New Project → Deploy from GitHub repo → pick this **private** repo.
 2. Variables: add everything from `.env.example`. Start with `CHAIN=bnb`, `TRADING_MODE=paper` and `APPROVAL_MODE=telegram`.
-3. Add a **Volume** mounted at `/data` (keeps the journal and P&L across restarts).
+3. Add a **Volume** mounted at `/data`. **Without it, cash, positions, P&L and the trade log reset on every deploy.** The bot warns you in Telegram at startup if no volume is attached, and says "History restored" when it is.
 4. Railway runs `npm run build` and then `npm start`. Watch the logs; you should get a "Bot started" message in Telegram.
 
 ## The trust ladder (don't skip rungs)

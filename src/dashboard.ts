@@ -111,6 +111,7 @@ async function buildData(cfg: Config, store: Store, live: LiveView) {
     cash: await live.cash().catch(() => null),
     startCash: cfg.mode === "paper" ? cfg.paperStartUsd : null,
     todayPnl: st.realizedPnlTodayUsd,
+    startedAt: st.startedAt,
     tradesToday: st.tradesToday,
     totalPnl: +cum.toFixed(2),
     closedTrades: sells.length,
@@ -192,8 +193,14 @@ function render(d) {
 
   const pos = d.position;
   const tiles = [
-    ["Cash", usd(d.cash), "", d.startCash ? "started with " + usd(d.startCash, 0) : ""],
-    ["Total realised P&L", signed(d.totalPnl), cls(d.totalPnl), d.closedTrades + " closed trades"],
+    (() => {
+      const posVal = pos && pos.price ? pos.baseAmount * pos.price : 0;
+      const eq = d.cash == null ? null : d.cash + posVal;
+      return d.startCash && eq != null
+        ? ["Account value", usd(eq), cls(eq - d.startCash), "cash " + usd(d.cash) + " · started with " + usd(d.startCash, 0) + " (" + signed(eq - d.startCash) + ")"]
+        : ["Cash", usd(d.cash), "", ""];
+    })(),
+    ["Total realised P&L", signed(d.totalPnl), cls(d.totalPnl), d.closedTrades + " closed trades since " + new Date(d.startedAt).toLocaleDateString([], { day: "numeric", month: "short" })],
     ["Today", signed(d.todayPnl), cls(d.todayPnl), d.tradesToday + " trades · limit −" + usd(d.limits.dailyLossLimitUsd, 0)],
     ["Win rate", d.winRate == null ? "–" : Math.round(d.winRate * 100) + "%", "", "target +" + d.limits.takeProfitPct + "% · stop −" + d.limits.stopLossPct + "%"],
     ["Position", pos ? esc(pos.asset) : "Flat", "", pos ? pos.baseAmount.toPrecision(5) + " @ $" + price(pos.entryPrice) + (pos.unrealised != null ? ' · <span class="' + cls(pos.unrealised) + '">' + signed(pos.unrealised) + '</span>' : "") : "no open trade"],

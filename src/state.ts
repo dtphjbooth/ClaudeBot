@@ -31,6 +31,7 @@ export interface BotState {
   paper: { quoteBalance: number; holdings: Record<string, number> } | null;
   pinnedModel: string | null; // the exact model version the thresholds were tuned on
   bench: Record<string, { until: number; reason: string }>; // rejected discovered coins (until -1 = forever)
+  startedAt: string; // when this paper/live account's history began (survives restarts only with a volume)
 }
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -41,6 +42,7 @@ export class Store {
   readonly pricesFile: string;
   readonly tradesFile: string;
   private lastMark = 0;
+  freshStart = false; // true when no saved state was found at startup
   state: BotState;
 
   constructor(dataDir: string, paperStartUsd: number, isPaper: boolean) {
@@ -62,11 +64,14 @@ export class Store {
       paper: isPaper ? { quoteBalance: paperStartUsd, holdings: {} } : null,
       pinnedModel: null,
       bench: {},
+      startedAt: new Date().toISOString(),
     };
     this.state = fs.existsSync(this.file) ? { ...fresh, ...JSON.parse(fs.readFileSync(this.file, "utf8")) } : fresh;
     if (isPaper && (!this.state.paper || !this.state.paper.holdings)) this.state.paper = fresh.paper;
     if (typeof this.state.lastAiCallAt !== "object") this.state.lastAiCallAt = {};
     if (!this.state.bench) this.state.bench = {};
+    if (!this.state.startedAt) this.state.startedAt = new Date().toISOString();
+    this.freshStart = !fs.existsSync(this.file);
     if (this.state.position && !this.state.position.asset) this.state.position = null; // pre-multi-coin state
     this.rollDay();
   }
@@ -93,6 +98,14 @@ export class Store {
     if (Date.now() - this.lastMark < 60_000) return;
     this.lastMark = Date.now();
     fs.appendFileSync(this.pricesFile, JSON.stringify({ t: Date.now(), p: prices }) + "\n");
+  }
+
+  // Totals across every closed trade in the log (not just today)
+  totals() {
+    const sells = this.readTail(this.tradesFile, 5_000_000).filter((t) => t.side === "sell" && typeof t.pnlUsd === "number");
+    const pnl = sells.reduce((a, t) => a + t.pnlUsd, 0);
+    const wins = sells.filter((t) => t.pnlUsd > 0).length;
+    return { pnl, trades: sells.length, wins };
   }
 
   // Last `bytes` of a JSONL file, parsed (for the dashboard; avoids reading huge files)
