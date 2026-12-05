@@ -164,7 +164,8 @@ export function loadConfig() {
     // Loop timing
     pollSec: num("POLL_SEC", 20), // how often code re-checks the market
     candleInterval: str("CANDLE_INTERVAL", "1m"),
-    aiCooldownSec: num("AI_COOLDOWN_SEC", 300), // min gap between AI calls on non-urgent triggers
+    aiCooldownSec: num("AI_COOLDOWN_SEC", 300), // min gap between AI buy questions about the same coin
+    exitAiCooldownSec: num("EXIT_AI_COOLDOWN_SEC", 180), // min gap between AI sell questions while holding (stops still run every tick)
 
     // Hard risk limits (USD)
     maxTradeUsd: num("MAX_TRADE_USD", 50),
@@ -188,7 +189,7 @@ export function loadConfig() {
     minSellConfidence: num("MIN_SELL_CONFIDENCE", 0.6),
 
     // Paper trading starting balance (in quote stablecoin)
-    paperStartUsd: num("PAPER_START_USD", 500),
+    paperStartUsd: num("PAPER_START_USD", 200),
   };
 
   if (cfg.approvalMode === "telegram" && (!cfg.telegramToken || !cfg.telegramChatId)) {

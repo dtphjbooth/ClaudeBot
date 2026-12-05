@@ -281,7 +281,12 @@ async function tick() {
     if (trigger.kind === "none") return;
     let verdict: Verdict | null = null;
     let model: string | undefined;
-    if (trigger.kind === "exit_candidate") ({ verdict, model } = await askJudge(asset, snap, true, trigger.reason));
+    if (trigger.kind === "exit_candidate") {
+      // Soft exit signals can persist for many ticks. Re-ask at most every EXIT_AI_COOLDOWN_SEC to keep AI costs down.
+      // Hard exits (stop loss, take profit, trailing stop) are checked by code every tick regardless.
+      if (Date.now() - (st.lastAiCallAt[asset.name] ?? 0) < cfg.exitAiCooldownSec * 1000) return;
+      ({ verdict, model } = await askJudge(asset, snap, true, trigger.reason));
+    }
     const decision = decide(trigger, verdict, cfg);
     store.journal({ event: "decision", asset: asset.name, trigger, snapshot: snap, verdict, model, decision });
     if (decision.action === "sell") await trade(asset, "sell", snap, decision.why, true, verdict ?? undefined);
