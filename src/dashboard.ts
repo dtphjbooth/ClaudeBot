@@ -1,0 +1,262 @@
+// Read-only web dashboard, served by the bot itself (on Railway: Settings → Networking → Generate Domain).
+// Protected by DASHBOARD_PASSWORD. If no password is set, the dashboard does not start.
+// It has no buttons that trade or change settings: control stays in Telegram and Railway.
+import http from "node:http";
+import crypto from "node:crypto";
+import type { Config } from "./config.js";
+import type { Store } from "./state.js";
+
+export interface LiveView {
+  prices: () => Record<string, number>;
+  coins: () => string[];
+  cash: () => Promise<number | null>;
+}
+
+function safeEqual(a: string, b: string) {
+  const ha = crypto.createHash("sha256").update(a).digest();
+  const hb = crypto.createHash("sha256").update(b).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
+export function startDashboard(cfg: Config, store: Store, live: LiveView) {
+  const password = process.env.DASHBOARD_PASSWORD?.trim();
+  if (!password) {
+    console.log("Dashboard off: set DASHBOARD_PASSWORD to enable it.");
+    return;
+  }
+  const port = Number(process.env.PORT || 8080);
+
+  const server = http.createServer(async (req, res) => {
+    // Basic auth: any username, the password must match
+    const auth = req.headers.authorization ?? "";
+    const given = auth.startsWith("Basic ") ? Buffer.from(auth.slice(6), "base64").toString().split(":").slice(1).join(":") : "";
+    if (!safeEqual(given, password)) {
+      res.writeHead(401, { "WWW-Authenticate": 'Basic realm="ClaudeBot"', "content-type": "text/plain" });
+      res.end("Password required");
+      return;
+    }
+    const sec = { "x-frame-options": "DENY", "x-content-type-options": "nosniff", "cache-control": "no-store" };
+
+    if (req.url === "/api/data") {
+      try {
+        res.writeHead(200, { "content-type": "application/json", ...sec });
+        res.end(JSON.stringify(await buildData(cfg, store, live)));
+      } catch (e) {
+        res.writeHead(500, { "content-type": "application/json", ...sec });
+        res.end(JSON.stringify({ error: (e as Error).message }));
+      }
+      return;
+    }
+    if (req.url === "/" || req.url?.startsWith("/?")) {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", ...sec });
+      res.end(PAGE);
+      return;
+    }
+    res.writeHead(404, sec);
+    res.end();
+  });
+  server.listen(port, () => console.log(`Dashboard listening on port ${port}`));
+}
+
+async function buildData(cfg: Config, store: Store, live: LiveView) {
+  const st = store.state;
+  const prices = live.prices();
+  const trades = store.readTail(store.tradesFile, 2_000_000);
+  const journal = store.readTail(store.journalPath, 600_000);
+
+  // Equity curve: starting cash plus cumulative realised P&L after each sell
+  let cum = 0;
+  const equity = [{ t: trades[0]?.time ?? new Date().toISOString(), v: 0 }];
+  for (const t of trades) if (t.side === "sell" && typeof t.pnlUsd === "number") equity.push({ t: t.time, v: +(cum += t.pnlUsd).toFixed(2) });
+
+  const sells = trades.filter((t) => t.side === "sell" && typeof t.pnlUsd === "number");
+  const wins = sells.filter((t) => t.pnlUsd > 0).length;
+
+  const pos = st.position;
+  const posPrice = pos ? prices[pos.asset] : undefined;
+  const unrealised = pos && posPrice ? pos.baseAmount * posPrice - pos.costUsd : null;
+
+  const decisions = journal
+    .filter((e) => e.event === "decision")
+    .slice(-40)
+    .reverse()
+    .map((e) => ({
+      time: e.time,
+      asset: e.asset,
+      trigger: e.trigger?.reason,
+      action: e.decision?.action,
+      why: e.decision?.why,
+      regime: e.verdict?.regime,
+      confidence: e.verdict?.action_confidence,
+      setup: e.verdict?.setup_score,
+    }));
+  const alerts = journal
+    .filter((e) => ["halt", "ai_error", "error", "data_error", "model_mismatch"].includes(e.event))
+    .slice(-8)
+    .reverse()
+    .map((e) => ({ time: e.time, event: e.event, detail: e.reason ?? e.error ?? `${e.expected} → ${e.got}` }));
+
+  return {
+    mode: cfg.mode,
+    chain: cfg.chain.name,
+    dex: cfg.chain.dexName,
+    approval: cfg.approvalMode,
+    paused: st.paused,
+    halted: st.haltedReason,
+    killSwitch: cfg.killSwitch,
+    model: st.pinnedModel,
+    cash: await live.cash().catch(() => null),
+    startCash: cfg.mode === "paper" ? cfg.paperStartUsd : null,
+    todayPnl: st.realizedPnlTodayUsd,
+    tradesToday: st.tradesToday,
+    totalPnl: +cum.toFixed(2),
+    closedTrades: sells.length,
+    winRate: sells.length ? wins / sells.length : null,
+    position: pos ? { ...pos, price: posPrice ?? null, unrealised } : null,
+    prices: live.coins().map((c) => ({ coin: c, price: prices[c] ?? null })),
+    equity,
+    trades: trades.slice(-20).reverse(),
+    decisions,
+    alerts,
+    limits: {
+      maxTradeUsd: cfg.maxTradeUsd,
+      dailyLossLimitUsd: cfg.dailyLossLimitUsd,
+      stopLossPct: cfg.stopLossPct,
+      takeProfitPct: cfg.takeProfitPct,
+    },
+    updated: new Date().toISOString(),
+  };
+}
+
+const PAGE = /* html */ `<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ClaudeBot</title>
+<style>
+  :root { --bg:#111; --card:#191919; --line:#2a2a2a; --t1:#efefef; --t2:#9c9c9c; --series:#338ced; --good:#0aac23; --bad:#dc3c3d; --warn:#fbb315; }
+  * { box-sizing:border-box } body { margin:0; background:var(--bg); color:var(--t1); font:14px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  header { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:14px 16px; border-bottom:1px solid var(--line); }
+  h1 { font-size:17px; margin:0 8px 0 0 } .pill { white-space:nowrap; display:inline-block; margin:2px 0; padding:3px 9px; border-radius:99px; background:var(--card); border:1px solid var(--line); color:var(--t2); font-size:12px }
+  .pill.on { color:var(--t1) } .pill.warn { border-color:var(--warn); color:var(--warn) } .pill.bad { border-color:var(--bad); color:var(--bad) }
+  main { padding:16px; display:grid; grid-template-columns:minmax(0,1fr); gap:14px; max-width:1100px; margin:auto }
+  main > * { min-width:0 }
+  .tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px }
+  .label { color:var(--t2); font-size:12px } .big { font-size:24px; font-weight:600; margin-top:4px; font-variant-numeric:tabular-nums }
+  .good { color:var(--good) } .bad { color:var(--bad) } .muted { color:var(--t2) }
+  h2 { font-size:14px; margin:0 0 10px; font-weight:600 }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums } th,td { text-align:left; padding:7px 6px; border-bottom:1px solid var(--line); vertical-align:top }
+  th { color:var(--t2); font-weight:500; font-size:12px } .scroll { overflow-x:auto } .nw { white-space:nowrap }
+  .prices { display:flex; flex-wrap:wrap; gap:8px } .prices span { background:#222; border-radius:8px; padding:5px 9px }
+  #chart { position:relative } #chart svg { width:100%; height:220px; display:block }
+  #tip { position:absolute; pointer-events:none; background:#000; border:1px solid var(--line); border-radius:8px; padding:6px 8px; font-size:12px; display:none; white-space:nowrap }
+  footer { color:var(--t2); font-size:12px; text-align:center; padding:6px 0 18px }
+</style></head>
+<body>
+<header><h1>🤖 ClaudeBot</h1><span id="pills"></span></header>
+<main>
+  <div class="tiles" id="tiles"></div>
+  <div class="card"><h2>Coin prices</h2><div class="prices" id="prices"></div></div>
+  <div class="card"><h2>Realised P&amp;L over time (USD)</h2><div id="chart"><svg id="svg"></svg><div id="tip"></div></div><div id="chartNote" class="muted"></div></div>
+  <div class="card"><h2>Recent trades</h2><div class="scroll"><table id="trades"></table></div></div>
+  <div class="card"><h2>What the bot looked at (latest first)</h2><div class="scroll"><table id="decisions"></table></div></div>
+  <div class="card" id="alertsCard"><h2>Alerts</h2><div class="scroll"><table id="alerts"></table></div></div>
+</main>
+<footer id="foot"></footer>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;" }[c]));
+const usd = (n, d=2) => n == null ? "–" : (n < 0 ? "−$" : "$") + Math.abs(n).toFixed(d);
+const signed = (n) => n == null ? "–" : (n > 0 ? "▲ +" : n < 0 ? "▼ " : "") + usd(n).replace("−", "−");
+const cls = (n) => n > 0 ? "good" : n < 0 ? "bad" : "";
+const price = (p) => p == null ? "?" : p >= 100 ? p.toFixed(2) : p >= 1 ? p.toFixed(3) : p.toPrecision(4);
+const time = (t) => new Date(t).toLocaleString([], { day:"numeric", month:"short", hour:"2-digit", minute:"2-digit" });
+
+function render(d) {
+  const pills = [
+    ['<b>' + d.mode.toUpperCase() + '</b>', 'on'],
+    [d.chain + ' · ' + d.dex, ''],
+    ['approval: ' + d.approval, ''],
+    d.halted ? ['🛑 halted: ' + esc(d.halted), 'bad'] : d.paused ? ['⏸ paused', 'warn'] : ['● running', 'on'],
+  ];
+  if (d.killSwitch) pills.push(['KILL SWITCH ON', 'bad']);
+  $("pills").innerHTML = pills.map(([t, c]) => '<span class="pill ' + c + '">' + t + '</span>').join(" ");
+
+  const pos = d.position;
+  const tiles = [
+    ["Cash", usd(d.cash), "", d.startCash ? "started with " + usd(d.startCash, 0) : ""],
+    ["Total realised P&L", signed(d.totalPnl), cls(d.totalPnl), d.closedTrades + " closed trades"],
+    ["Today", signed(d.todayPnl), cls(d.todayPnl), d.tradesToday + " trades · limit −" + usd(d.limits.dailyLossLimitUsd, 0)],
+    ["Win rate", d.winRate == null ? "–" : Math.round(d.winRate * 100) + "%", "", "target +" + d.limits.takeProfitPct + "% · stop −" + d.limits.stopLossPct + "%"],
+    ["Position", pos ? esc(pos.asset) : "Flat", "", pos ? pos.baseAmount.toPrecision(5) + " @ $" + price(pos.entryPrice) + (pos.unrealised != null ? ' · <span class="' + cls(pos.unrealised) + '">' + signed(pos.unrealised) + '</span>' : "") : "no open trade"],
+  ];
+  $("tiles").innerHTML = tiles.map(([l, v, c, sub]) => '<div class="card"><div class="label">' + l + '</div><div class="big ' + c + '">' + v + '</div><div class="label">' + sub + '</div></div>').join("");
+  $("prices").innerHTML = d.prices.map((p) => '<span><b>' + esc(p.coin) + '</b> $' + price(p.price) + '</span>').join("");
+
+  drawChart(d.equity);
+
+  $("trades").innerHTML = d.trades.length
+    ? '<tr><th>Time</th><th>Coin</th><th>Side</th><th>Price</th><th>P&amp;L</th><th>Why</th></tr>' +
+      d.trades.map((t) => '<tr><td class="nw">' + time(t.time) + '</td><td>' + esc(t.asset) + '</td><td class="nw">' + (t.side === "buy" ? "🟢 buy" : "🔴 sell") + '</td><td class="nw">$' + price(t.price) + '</td><td class="nw ' + cls(t.pnlUsd) + '">' + (t.pnlUsd == null ? "" : signed(t.pnlUsd)) + '</td><td class="muted">' + esc(t.why) + '</td></tr>').join("")
+    : '<tr><td class="muted">No trades yet.</td></tr>';
+
+  $("decisions").innerHTML = d.decisions.length
+    ? '<tr><th>Time</th><th>Coin</th><th>Signal</th><th>AI</th><th>Result</th></tr>' +
+      d.decisions.map((x) => '<tr><td class="nw">' + time(x.time) + '</td><td>' + esc(x.asset) + '</td><td class="muted">' + esc(x.trigger) + '</td><td class="muted">' +
+        (x.regime ? esc(x.regime) + ' · setup ' + x.setup + ' · ' + Math.round((x.confidence ?? 0) * 100) + '%' : '–') +
+        '</td><td><b>' + esc(x.action) + '</b> <span class="muted">' + esc(x.why) + '</span></td></tr>').join("")
+    : '<tr><td class="muted">Nothing has triggered yet. The bot only logs here when a coin shows a signal.</td></tr>';
+
+  $("alertsCard").style.display = d.alerts.length ? "" : "none";
+  $("alerts").innerHTML = d.alerts.map((a) => '<tr><td>' + time(a.time) + '</td><td>' + esc(a.event) + '</td><td class="muted">' + esc(a.detail) + '</td></tr>').join("");
+  $("foot").textContent = "Model: " + (d.model ?? "not pinned yet") + " · updated " + new Date(d.updated).toLocaleTimeString() + " · refreshes every 15s · read-only";
+}
+
+function drawChart(pts) {
+  const svg = $("svg"), tip = $("tip");
+  const W = svg.clientWidth || 600, H = 220, L = 52, R = 12, T = 12, B = 26;
+  if (pts.length < 2) { svg.innerHTML = ""; $("chartNote").textContent = "The line appears after the first closed trade."; return; }
+  $("chartNote").textContent = "";
+  let xs = pts.map((p) => +new Date(p.t)); const ys = pts.map((p) => p.v);
+  if (Math.max(...xs) - Math.min(...xs) < 60000) xs = xs.map((x, i) => x + i * 60000); // trades within a minute: space them out
+  const x0 = Math.min(...xs), x1 = Math.max(...xs) || x0 + 1;
+  let y0 = Math.min(0, ...ys), y1 = Math.max(0, ...ys); if (y0 === y1) { y0 -= 1; y1 += 1; }
+  const pad = (y1 - y0) * 0.1; y0 -= pad; y1 += pad;
+  const X = (v) => L + ((v - x0) / (x1 - x0 || 1)) * (W - L - R), Y = (v) => T + (1 - (v - y0) / (y1 - y0)) * (H - T - B);
+  const ticks = [y0 + pad, (y0 + y1) / 2, y1 - pad];
+  let g = ticks.map((v) => '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + Y(v) + '" y2="' + Y(v) + '" stroke="#2a2a2a"/><text x="' + (L - 6) + '" y="' + (Y(v) + 4) + '" fill="#9c9c9c" font-size="11" text-anchor="end">' + usd(v) + '</text>').join("");
+  g += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + Y(0) + '" y2="' + Y(0) + '" stroke="#555" stroke-dasharray="3 3"/>';
+  const path = pts.map((p, i) => (i ? "L" : "M") + X(xs[i]).toFixed(1) + "," + Y(p.v).toFixed(1)).join(" ");
+  g += '<path d="' + path + '" fill="none" stroke="var(--series)" stroke-width="2" stroke-linejoin="round"/>';
+  g += '<line id="cross" y1="' + T + '" y2="' + (H - B) + '" stroke="#9c9c9c" stroke-width="1" visibility="hidden"/><circle id="dot" r="5" fill="var(--series)" stroke="#191919" stroke-width="2" visibility="hidden"/>';
+  g += '<text x="' + L + '" y="' + (H - 6) + '" fill="#9c9c9c" font-size="11">' + time(x0) + '</text><text x="' + (W - R) + '" y="' + (H - 6) + '" fill="#9c9c9c" font-size="11" text-anchor="end">' + time(x1) + '</text>';
+  g += '<rect x="' + L + '" y="' + T + '" width="' + (W - L - R) + '" height="' + (H - T - B) + '" fill="transparent" id="hit"/>';
+  svg.setAttribute("viewBox", "0 0 " + W + " " + H); svg.innerHTML = g;
+  const hit = $("hit"), cross = $("cross"), dot = $("dot");
+  const move = (ev) => {
+    const r = svg.getBoundingClientRect(), cx = ((ev.touches ? ev.touches[0].clientX : ev.clientX) - r.left) * (W / r.width);
+    let i = 0; for (let k = 1; k < xs.length; k++) if (Math.abs(X(xs[k]) - cx) < Math.abs(X(xs[i]) - cx)) i = k;
+    const px = X(xs[i]), py = Y(ys[i]);
+    cross.setAttribute("x1", px); cross.setAttribute("x2", px); cross.setAttribute("visibility", "visible");
+    dot.setAttribute("cx", px); dot.setAttribute("cy", py); dot.setAttribute("visibility", "visible");
+    tip.style.display = "block"; tip.innerHTML = time(xs[i]) + '<br><b class="' + cls(ys[i]) + '">' + signed(ys[i]) + '</b> total';
+    const left = (px / W) * r.width; tip.style.left = Math.min(Math.max(left - 60, 0), r.width - 130) + "px"; tip.style.top = "4px";
+  };
+  const leave = () => { tip.style.display = "none"; cross.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); };
+  hit.addEventListener("mousemove", move); hit.addEventListener("touchmove", move, { passive: true });
+  hit.addEventListener("mouseleave", leave); hit.addEventListener("touchend", leave);
+}
+
+let last;
+async function load() {
+  try {
+    const r = await fetch(location.origin + "/api/data", { cache: "no-store", credentials: "same-origin" });
+    last = await r.json();
+    if (last.error) throw new Error(last.error);
+    render(last);
+  } catch (e) { $("foot").textContent = "Couldn't load data: " + e.message; }
+}
+window.addEventListener("resize", () => last && drawChart(last.equity));
+load(); setInterval(load, 15000);
+</script>
+</body></html>`;

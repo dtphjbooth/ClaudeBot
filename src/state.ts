@@ -32,6 +32,7 @@ export class Store {
   private file: string;
   private journalFile: string;
   readonly pricesFile: string;
+  readonly tradesFile: string;
   private lastMark = 0;
   state: BotState;
 
@@ -40,6 +41,7 @@ export class Store {
     this.file = path.join(dataDir, "state.json");
     this.journalFile = path.join(dataDir, "journal.jsonl");
     this.pricesFile = path.join(dataDir, "prices.jsonl");
+    this.tradesFile = path.join(dataDir, "trades.jsonl"); // fills only, for the dashboard's equity curve
     const fresh: BotState = {
       position: null,
       day: today(),
@@ -84,6 +86,26 @@ export class Store {
     fs.appendFileSync(this.pricesFile, JSON.stringify({ t: Date.now(), p: prices }) + "\n");
   }
 
+  // Last `bytes` of a JSONL file, parsed (for the dashboard; avoids reading huge files)
+  readTail(file: string, bytes = 400_000): any[] {
+    if (!fs.existsSync(file)) return [];
+    const size = fs.statSync(file).size;
+    const start = Math.max(0, size - bytes);
+    const fd = fs.openSync(file, "r");
+    const buf = Buffer.alloc(size - start);
+    fs.readSync(fd, buf, 0, buf.length, start);
+    fs.closeSync(fd);
+    const lines = buf.toString("utf8").split("\n");
+    if (start > 0) lines.shift(); // first line may be cut
+    return lines.filter(Boolean).map((l) => {
+      try {
+        return JSON.parse(l);
+      } catch {
+        return null;
+      }
+    }).filter(Boolean);
+  }
+
   get journalPath() {
     return this.journalFile;
   }
@@ -92,6 +114,7 @@ export class Store {
   journal(entry: Record<string, unknown>) {
     const line = JSON.stringify({ time: new Date().toISOString(), ...entry });
     fs.appendFileSync(this.journalFile, line + "\n");
+    if (entry.event === "fill") fs.appendFileSync(this.tradesFile, line + "\n");
     console.log(line);
   }
 }

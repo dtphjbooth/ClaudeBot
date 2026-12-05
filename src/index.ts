@@ -11,6 +11,7 @@ import { Executor } from "./executor.js";
 import { Store } from "./state.js";
 import { Telegram } from "./telegram.js";
 import { calibrationReport } from "./calibration.js";
+import { startDashboard } from "./dashboard.js";
 
 // If startup fails (e.g. a missing setting), tell you on Telegram as well as in the Railway logs.
 async function reportFatal(err: unknown): Promise<never> {
@@ -337,6 +338,11 @@ async function main() {
   console.log(`AI trader starting | mode=${cfg.mode} chain=${cfg.chain.name} dex=${cfg.chain.dexName} approval=${cfg.approvalMode} coins=${cfg.assets.map((a) => a.name).join(",")}`);
   if (cfg.mode === "live") console.log(`Bot wallet: ${exec.address}`);
   tg.startPolling();
+  startDashboard(cfg, store, {
+    prices: () => lastPrice,
+    coins: () => activeAssets.map((a) => a.name),
+    cash: async () => (await exec.balances(s(), activeAssets[0])).quote,
+  });
   await tg.send(`⏳ Starting up (${cfg.mode}, ${cfg.chain.name}). Checking coins on-chain...`);
 
   // Check every coin's token contract on-chain before trading anything
