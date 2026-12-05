@@ -8,23 +8,24 @@ export interface Holding {
 
 export interface ReconcileResult {
   untracked: Holding[]; // coins in the wallet the bot isn't managing
-  positionGone: boolean; // the bot thinks it holds a coin, but the wallet has (almost) none
-  positionShort: boolean; // the wallet holds noticeably less than the bot thinks
+  gone: string[]; // coins the bot thinks it holds, but the wallet has (almost) none of
+  short: { coin: string; amount: number }[]; // the wallet holds noticeably less than the bot thinks
   lowGas: boolean;
 }
 
 export function reconcile(
   holdings: Holding[],
-  position: { asset: string; baseAmount: number } | null,
+  positions: { asset: string; baseAmount: number }[],
   gasUsd: number,
   opts: { minUsd: number; minGasUsd: number },
 ): ReconcileResult {
-  const held = position ? holdings.find((h) => h.coin === position.asset) : undefined;
-  const heldAmount = held?.amount ?? 0;
+  const amountOf = (coin: string) => holdings.find((h) => h.coin === coin)?.amount ?? 0;
   return {
-    untracked: holdings.filter((h) => h.coin !== position?.asset && h.usd >= opts.minUsd).sort((a, b) => b.usd - a.usd),
-    positionGone: Boolean(position) && heldAmount < position!.baseAmount * 0.05,
-    positionShort: Boolean(position) && heldAmount >= position!.baseAmount * 0.05 && heldAmount < position!.baseAmount * 0.9,
+    untracked: holdings.filter((h) => !positions.some((p) => p.asset === h.coin) && h.usd >= opts.minUsd).sort((a, b) => b.usd - a.usd),
+    gone: positions.filter((p) => amountOf(p.asset) < p.baseAmount * 0.05).map((p) => p.asset),
+    short: positions
+      .filter((p) => amountOf(p.asset) >= p.baseAmount * 0.05 && amountOf(p.asset) < p.baseAmount * 0.9)
+      .map((p) => ({ coin: p.asset, amount: amountOf(p.asset) })),
     lowGas: gasUsd < opts.minGasUsd,
   };
 }

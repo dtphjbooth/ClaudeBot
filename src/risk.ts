@@ -7,6 +7,7 @@ export type RiskResult = { ok: true } | { ok: false; rule: string };
 
 export interface TradeProposal {
   side: "buy" | "sell";
+  asset?: string; // which coin (for the one-position-per-coin rule)
   usdValue: number;
   quotedPrice: number; // effective price from the on-chain quote
   gasUsd: number;
@@ -47,10 +48,13 @@ export function checkRisk(p: TradeProposal, s: BotState, snap: Snapshot, cfg: Co
   if (p.gasUsd > cfg.maxGasUsd) return { ok: false, rule: `gas $${p.gasUsd.toFixed(2)} > max $${cfg.maxGasUsd}` };
 
   if (s.haltedReason) return { ok: false, rule: `desk halted: ${s.haltedReason}` };
-  if (s.position) return { ok: false, rule: "one position at a time" };
+  if (s.positions.length >= cfg.maxPositions) return { ok: false, rule: `already holding ${s.positions.length} coins (MAX_POSITIONS=${cfg.maxPositions})` };
+  if (p.asset && s.positions.some((x) => x.asset === p.asset)) return { ok: false, rule: `already holding ${p.asset}` };
   if (p.usdValue > (p.maxTradeUsd ?? cfg.maxTradeUsd) + 0.01) return { ok: false, rule: `trade $${p.usdValue.toFixed(2)} > trade limit` };
   if (p.usdValue > cfg.maxPositionUsd) return { ok: false, rule: "MAX_POSITION_USD" };
-  if (p.usdValue < 5) return { ok: false, rule: "trade under $5, not worth the fees" };
+  // Minimum size (discovered coins have a small cap of their own, so their minimum is half that cap)
+  const minUsd = Math.max(5, Math.min(cfg.minTradeUsd, (p.maxTradeUsd ?? Infinity) * 0.5));
+  if (p.usdValue < minUsd) return { ok: false, rule: `trade $${p.usdValue.toFixed(2)} under the $${minUsd} minimum` };
   if (-s.realizedPnlTodayUsd >= cfg.dailyLossLimitUsd) return { ok: false, rule: "daily loss limit reached" };
   if (s.tradesToday >= cfg.maxTradesPerDay) return { ok: false, rule: "MAX_TRADES_PER_DAY reached" };
   if (s.consecutiveLosses >= cfg.maxConsecutiveLosses) return { ok: false, rule: `${s.consecutiveLosses} losses in a row` };

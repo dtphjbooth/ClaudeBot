@@ -39,7 +39,7 @@ const breakout = series([...calm, 3020], 3);
 const flat = series([...calm, 3000.5], 1);
 
 const st = (): BotState => ({
-  position: null, day: new Date().toISOString().slice(0, 10), realizedPnlTodayUsd: 0, tradesToday: 0,
+  positions: [], day: new Date().toISOString().slice(0, 10), realizedPnlTodayUsd: 0, tradesToday: 0,
   consecutiveLosses: 0, lastTradeAt: 0, lastAiCallAt: {}, haltedReason: null, paused: false,
   paper: { quoteBalance: 500, holdings: {} }, pinnedModel: null,
 });
@@ -80,7 +80,8 @@ t("AI down on an exit signal flattens to safety", () => {
 const snap = buildSnapshot("X", breakout);
 const prop = { side: "buy" as const, usdValue: 50, quotedPrice: snap.price, gasUsd: 0.02, feePct: 0.05, isProtectiveExit: false };
 t("normal trade passes risk", () => assert.deepEqual(checkRisk(prop, st(), snap, cfg), { ok: true }));
-t("trade above MAX_TRADE_USD is vetoed", () => assert.equal(checkRisk({ ...prop, usdValue: 150 }, st(), snap, cfg).ok, false));
+t("trade above MAX_TRADE_USD is vetoed", () => assert.equal(checkRisk({ ...prop, usdValue: cfg.maxTradeUsd + 50 }, st(), snap, cfg).ok, false));
+t("trade under MIN_TRADE_USD is vetoed", () => assert.equal(checkRisk({ ...prop, usdValue: cfg.minTradeUsd - 1 }, st(), snap, cfg).ok, false));
 t("trailing stop waits until the trade is up 1.5%, then sells on a 1.2% dip from the peak", () => {
   const p = { asset: "ETH", entryPrice: 100, peakPrice: 101, baseAmount: 1, costUsd: 100, openedAt: "" };
   const at = (price: number, peak: number) => checkTriggers({ ...buildSnapshot("X", flat), price, ema_stack: "mixed", low_20bar: 90 } as any, { ...p, peakPrice: peak }, cfg).kind;
@@ -94,9 +95,16 @@ t("price check uses the live price, not the last completed candle", () => {
   assert.equal(checkRisk({ ...prop, quotedPrice: snap.price * 1.02 }, st(), moved, cfg).ok, true);
   assert.equal(checkRisk({ ...prop, quotedPrice: snap.price }, st(), moved, cfg).ok, false);
 });
-t("second position is vetoed", () => {
-  const s = st(); s.position = { asset: "ETH", entryPrice: 1, peakPrice: 1, baseAmount: 1, costUsd: 1, openedAt: "" };
-  assert.equal(checkRisk(prop, s, snap, cfg).ok, false);
+t("up to MAX_POSITIONS coins at once, never two positions in the same coin", () => {
+  const held = (asset: string) => ({ asset, entryPrice: 1, peakPrice: 1, baseAmount: 1, costUsd: 1, openedAt: "" });
+  const c2 = { ...cfg, maxPositions: 2 };
+  const s = st(); s.positions = [held("ETH")];
+  assert.equal(checkRisk({ ...prop, asset: "SOL" }, s, snap, c2).ok, true, "second coin allowed");
+  assert.equal(checkRisk({ ...prop, asset: "ETH" }, s, snap, c2).ok, false, "same coin twice");
+  s.positions.push(held("SOL"));
+  const r = checkRisk({ ...prop, asset: "BTC" }, s, snap, c2);
+  assert.ok(!r.ok && r.rule.includes("MAX_POSITIONS"), "third coin vetoed at the limit");
+  assert.equal(checkRisk({ ...prop, side: "sell", isProtectiveExit: true }, s, snap, c2).ok, true, "sells always allowed");
 });
 t("daily loss limit halts entries but exits still allowed", () => {
   const s = st();
@@ -159,17 +167,19 @@ t("DIP_BUYS=false turns dip buys off", () => {
 // --- Wallet check (live mode) ---
 import { reconcile } from "../src/reconcile.js";
 t("wallet check: finds coins the bot isn't managing, ignores dust", () => {
-  const r = reconcile([{ coin: "ETH", amount: 0.07, usd: 93 }, { coin: "DOGE", amount: 10, usd: 0.44 }], null, 5, { minUsd: 2, minGasUsd: 1 });
+  const r = reconcile([{ coin: "ETH", amount: 0.07, usd: 93 }, { coin: "DOGE", amount: 10, usd: 0.44 }], [], 5, { minUsd: 2, minGasUsd: 1 });
   assert.deepEqual(r.untracked.map((h) => h.coin), ["ETH"]);
-  assert.equal(r.positionGone, false);
+  assert.equal(r.gone.length, 0);
 });
 t("wallet check: spots a position that was sold outside the bot, a short balance, and low gas", () => {
-  const pos = { asset: "SOL", baseAmount: 1.5 };
-  assert.equal(reconcile([], pos, 5, { minUsd: 2, minGasUsd: 1 }).positionGone, true);
-  assert.equal(reconcile([{ coin: "SOL", amount: 1.0, usd: 56 }], pos, 5, { minUsd: 2, minGasUsd: 1 }).positionShort, true);
-  assert.equal(reconcile([{ coin: "SOL", amount: 1.5, usd: 84 }], pos, 0.4, { minUsd: 2, minGasUsd: 1 }).lowGas, true);
-  const ok = reconcile([{ coin: "SOL", amount: 1.5, usd: 84 }], pos, 5, { minUsd: 2, minGasUsd: 1 });
-  assert.equal(ok.positionGone || ok.positionShort || ok.lowGas || ok.untracked.length > 0, false);
+  const pos = [{ asset: "SOL", baseAmount: 1.5 }, { asset: "ETH", baseAmount: 0.1 }];
+  const o = { minUsd: 2, minGasUsd: 1 };
+  assert.deepEqual(reconcile([{ coin: "ETH", amount: 0.1, usd: 300 }], pos, 5, o).gone, ["SOL"]);
+  assert.deepEqual(reconcile([{ coin: "SOL", amount: 1.0, usd: 56 }, { coin: "ETH", amount: 0.1, usd: 300 }], pos, 5, o).short, [{ coin: "SOL", amount: 1.0 }]);
+  const both = [{ coin: "SOL", amount: 1.5, usd: 84 }, { coin: "ETH", amount: 0.1, usd: 300 }];
+  assert.equal(reconcile(both, pos, 0.4, o).lowGas, true);
+  const ok = reconcile(both, pos, 5, o);
+  assert.equal(ok.gone.length || ok.short.length || ok.lowGas || ok.untracked.length > 0, false);
 });
 t("adopted positions are protected by stops but never sold on soft signals", () => {
   const pos = { asset: "ETH", setup: "adopted" as const, entryPrice: 2886, peakPrice: 2886, baseAmount: 0.01, costUsd: 29, openedAt: "" };
@@ -240,6 +250,21 @@ t("re-entry: only after a recent sale, in a bullish trend, above the old peak, w
   assert.equal(isReentry(snap, c, undefined), false, "no recent sale");
   assert.equal(isReentry({ ...snap, btc_daily_uptrend: false }, c, { peak: 105, barsAgo: 5 }), false, "bear-market switch still applies");
   assert.equal(isReentry({ ...snap, ema_stack: "mixed" }, c, { peak: 105, barsAgo: 5 }), false);
+});
+
+import { Store } from "../src/state.js";
+import fsT from "node:fs";
+import osT from "node:os";
+import pathT from "node:path";
+t("saved state from the one-coin version keeps its open trade after the upgrade", () => {
+  const dir = fsT.mkdtempSync(pathT.join(osT.tmpdir(), "state-"));
+  const old = { position: { asset: "ZEC", entryPrice: 500, peakPrice: 520, baseAmount: 0.2, costUsd: 100, openedAt: "" }, paper: { quoteBalance: 100, holdings: { ZEC: 0.2 } } };
+  fsT.writeFileSync(pathT.join(dir, "state.json"), JSON.stringify(old));
+  const store = new Store(dir, 200, true);
+  assert.deepEqual(store.state.positions.map((p) => p.asset), ["ZEC"]);
+  assert.equal((store.state as any).position, undefined);
+  assert.equal(store.positionFor("ZEC")?.baseAmount, 0.2);
+  assert.equal(new Store(fsT.mkdtempSync(pathT.join(osT.tmpdir(), "state-")), 200, true).state.positions.length, 0);
 });
 
 console.log(`\nAll ${passed} tests passed`);

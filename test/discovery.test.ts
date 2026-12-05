@@ -129,7 +129,7 @@ assert.equal(decide(trig, { ...v, rug_risk: 0.6 }, cfg, { discovered: true }).ac
 assert.equal(decide(trig, v, cfg, { discovered: true }).action, "hold");
 console.log("✓ discovered coins need a low rug-risk answer from Claude");
 const snap: any = { price: 0.5, data_age_sec: 900 };
-const st: any = { position: null, realizedPnlTodayUsd: 0, tradesToday: 0, consecutiveLosses: 0, lastTradeAt: 0, haltedReason: null, paused: false };
+const st: any = { positions: [], realizedPnlTodayUsd: 0, tradesToday: 0, consecutiveLosses: 0, lastTradeAt: 0, haltedReason: null, paused: false };
 assert.equal(checkRisk({ side: "buy", usdValue: 15, quotedPrice: 0.5, gasUsd: 0.02, feePct: 0.25, isProtectiveExit: false, maxTradeUsd: 15, targetPct: 8, maxDataAgeSec: 150 }, st, snap, cfg).ok, false);
 assert.equal(checkRisk({ side: "sell", usdValue: 15, quotedPrice: 0.4, gasUsd: 0.02, feePct: 0.25, isProtectiveExit: true }, st, snap, cfg).ok, true);
 console.log("✓ a coin nobody has traded for 15 min can't be bought, but a sell is never blocked by stale data");

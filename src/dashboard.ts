@@ -75,9 +75,10 @@ async function buildData(cfg: Config, store: Store, live: LiveView) {
   const sells = trades.filter((t) => t.side === "sell" && typeof t.pnlUsd === "number");
   const wins = sells.filter((t) => t.pnlUsd > 0).length;
 
-  const pos = st.position;
-  const posPrice = pos ? prices[pos.asset] : undefined;
-  const unrealised = pos && posPrice ? pos.baseAmount * posPrice - pos.costUsd : null;
+  const positions = st.positions.map((p) => {
+    const price = prices[p.asset];
+    return { ...p, assetInfo: undefined, price: price ?? null, unrealised: price ? p.baseAmount * price - p.costUsd : null };
+  });
 
   const decisions = journal
     .filter((e) => e.event === "decision")
@@ -116,7 +117,9 @@ async function buildData(cfg: Config, store: Store, live: LiveView) {
     totalPnl: +cum.toFixed(2),
     closedTrades: sells.length,
     winRate: sells.length ? wins / sells.length : null,
-    position: pos ? { ...pos, price: posPrice ?? null, unrealised } : null,
+    positions,
+    maxPositions: cfg.maxPositions,
+    reservePct: cfg.cashReservePct,
     prices: live.coins().map((c) => ({ coin: c, price: prices[c] ?? null })),
     equity,
     trades: trades.slice(-20).reverse(),
@@ -191,10 +194,10 @@ function render(d) {
   if (d.killSwitch) pills.push(['KILL SWITCH ON', 'bad']);
   $("pills").innerHTML = pills.map(([t, c]) => '<span class="pill ' + c + '">' + t + '</span>').join(" ");
 
-  const pos = d.position;
+  const ps = d.positions || [];
   const tiles = [
     (() => {
-      const posVal = pos && pos.price ? pos.baseAmount * pos.price : 0;
+      const posVal = ps.reduce((a, p) => a + (p.price ? p.baseAmount * p.price : p.costUsd), 0);
       const eq = d.cash == null ? null : d.cash + posVal;
       return d.startCash && eq != null
         ? ["Account value", usd(eq), cls(eq - d.startCash), "cash " + usd(d.cash) + " · started with " + usd(d.startCash, 0) + " (" + signed(eq - d.startCash) + ")"]
@@ -203,7 +206,7 @@ function render(d) {
     ["Total realised P&L", signed(d.totalPnl), cls(d.totalPnl), d.closedTrades + " closed trades since " + new Date(d.startedAt).toLocaleDateString([], { day: "numeric", month: "short" })],
     ["Today", signed(d.todayPnl), cls(d.todayPnl), d.tradesToday + " trades · limit −" + usd(d.limits.dailyLossLimitUsd, 0)],
     ["Win rate", d.winRate == null ? "–" : Math.round(d.winRate * 100) + "%", "", "target +" + d.limits.takeProfitPct + "% · stop −" + d.limits.stopLossPct + "%"],
-    ["Position", pos ? esc(pos.asset) : "Flat", "", pos ? pos.baseAmount.toPrecision(5) + " @ $" + price(pos.entryPrice) + (pos.unrealised != null ? ' · <span class="' + cls(pos.unrealised) + '">' + signed(pos.unrealised) + '</span>' : "") : "no open trade"],
+    ["Positions", ps.length ? ps.length + " of " + d.maxPositions : "Flat", "", ps.length ? ps.map((p) => esc(p.asset) + " @ $" + price(p.entryPrice) + (p.unrealised != null ? ' <span class="' + cls(p.unrealised) + '">' + signed(p.unrealised) + '</span>' : "")).join("<br>") : "up to " + d.maxPositions + " coins · " + d.reservePct + "% kept in USDT"],
   ];
   $("tiles").innerHTML = tiles.map(([l, v, c, sub]) => '<div class="card"><div class="label">' + l + '</div><div class="big ' + c + '">' + v + '</div><div class="label">' + sub + '</div></div>').join("");
   const sc = d.scan;
@@ -244,9 +247,9 @@ function render(d) {
       '<div style="margin-bottom:6px">Buy and hold: coins ' + pc(br.hold.tuneAvgPct) + ' then ' + pc(br.hold.checkAvgPct) + ' · BTC ' + pc(br.hold.btcTunePct) + ' then ' + pc(br.hold.btcCheckPct) + '</div>' +
       (p ? '<div style="margin-bottom:6px">Pick (strongest family): <b>' + esc(p.name) + '</b> · tuning <span class="' + cls(p.tune.pnlUsd) + '">' + signed(p.tune.pnlUsd) + '</span> · unseen <span class="' + cls(p.check.pnlUsd) + '">' + signed(p.check.pnlUsd) + '</span></div>' : '') +
       (br.pickTradable ? '<div style="margin-bottom:6px">Bot\'s own coins only: tuning <span class="' + cls(br.pickTradable.tune.pnlUsd) + '">' + signed(br.pickTradable.tune.pnlUsd) + '</span> · unseen <span class="' + cls(br.pickTradable.check.pnlUsd) + '">' + signed(br.pickTradable.check.pnlUsd) + '</span></div>' : '') +
-      (br.sizes && br.sizes.length ? '<div style="margin:6px 0"><b>Trade size</b> <span class="muted">(pick over the whole period · P&amp;L · worst drop · trades)</span>' + br.sizes.map((z) => '<div>' + esc(z.label) + ': <span class="' + cls(z.pnlUsd) + '">' + signed(z.pnlUsd) + '</span> <span class="muted">(' + pc(z.returnPct) + ') · −' + z.maxDrawdownPct.toFixed(1) + '% · ' + z.trades + '</span></div>').join("") + '</div>' : '') +
+      (br.sizes && br.sizes.length ? '<div style="margin:6px 0"><b>Coins at once</b> <span class="muted">(pick over the whole period · P&amp;L · worst drop · trades)</span>' + br.sizes.map((z) => '<div>' + esc(z.label) + ': <span class="' + cls(z.pnlUsd) + '">' + signed(z.pnlUsd) + '</span> <span class="muted">(' + pc(z.returnPct) + ') · −' + z.maxDrawdownPct.toFixed(1) + '% · ' + z.trades + '</span></div>').join("") + '</div>' : '') +
       (br.families ? '<div style="margin:6px 0"><b>Strategy families</b> ' + br.families.slice(0, 5).map((f) => '<div>' + (f.profitable === f.total ? '🟢' : f.profitable > f.total / 2 ? '🟡' : '🔴') + ' ' + esc(f.name) + ' <span class="muted">' + f.profitable + '/' + f.total + ' profitable · avg ' + signed(f.avgPnl) + ' · ~' + Math.round(f.avgTrades) + ' trades</span></div>').join("") + '</div>' : '') +
-      (br.exits ? '<div style="margin:6px 0"><b>Exit study</b> <span class="muted">(is it selling too early? pick, 1 position)</span>' +
+      (br.exits ? '<div style="margin:6px 0"><b>Exit study</b> <span class="muted">(is it selling too early? pick, live number of coins)</span>' +
         '<div class="muted">After each sale, 10 / 20 candles later: ' + br.exits.afterSale.map((a) => esc(a.label) + ' ' + pc(a.after10) + ' / ' + pc(a.after20)).join(' · ') + '</div>' +
         br.exits.targetEffect.map((t) => '<div>' + esc(t.label) + ': tuning <span class="' + cls(t.avgTune) + '">' + signed(t.avgTune) + '</span> · unseen <span class="' + cls(t.avgCheck) + '">' + signed(t.avgCheck) + '</span></div>').join('') +
         '<div>Re-entry: avg ' + signed(br.exits.reentryEffect.avgWith) + ' with vs ' + signed(br.exits.reentryEffect.avgWithout) + ' without</div>' +

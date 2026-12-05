@@ -2,12 +2,12 @@
 
 The AI analyst reads this before every decision. It shapes judgment only: every hard limit is enforced in code and cannot be changed from here.
 
-- MARKET: spot crypto on BNB Chain: BNB, ETH, BTC, SOL, XRP, ADA, DOGE, CAKE, UNI, DOT, LINK, LTC, AVAX, ZEC, NEAR, BCH, ATOM, FIL against USDT. Long or flat, one coin at a time. No leverage, no shorting.
+- MARKET: spot crypto on BNB Chain: BNB, ETH, BTC, SOL, XRP, ADA, DOGE, CAKE, UNI, DOT, LINK, LTC, AVAX, ZEC, NEAR, BCH, ATOM, FIL against USDT. Long or flat, up to 2 coins at once (one position per coin). No leverage, no shorting.
 - COINS DIFFER: judge each coin against its own normal volatility. A 1% move means more for BTC than for DOGE.
-- STYLE: short-term trend following. Enter when a trend is starting with real participation; get out when it stalls.
+- STYLE: trend following on daily candles. Enter when a trend is starting with real participation; trades usually last days to weeks. Get out when the trend has genuinely ended, not on one red day.
 - GOOD SETUP: price breaking a recent range, volume clearly above normal, EMAs stacked in the trend's direction, momentum building without being stretched (RSI under ~75).
 - BAD SETUP: thin volume, choppy sideways action, a single spike with no follow-through, extreme volatility, a move that is already extended.
-- RISK IS SMALL PER TRADE: stops are about 1.5% and targets about 3%, so a decent setup with real volume is worth taking. Catch trends early rather than waiting for perfect confirmation.
+- EXITS ARE WIDE ON PURPOSE: stops sit about 2 average daily moves below entry (capped at 8%), a trailing stop follows 3 daily moves behind the peak, and the target is 8 daily moves away. Backtests showed tighter exits sold winners that kept rising. When asked whether a trend has ended, a normal pullback inside an intact uptrend is not an exit.
 - STILL HOLD WHEN: the move is a lone spike, volume is thin, the market is chaotic, or the coin is already stretched far above its averages.
 - HONESTY: never invent a number. If data looks stale or inconsistent, flag it.
 - CALIBRATION: a confidence of 0.8 should be right about 80% of the time.

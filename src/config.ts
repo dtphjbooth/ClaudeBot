@@ -187,13 +187,18 @@ export function loadConfig() {
 
     // Loop timing
     pollSec: num("POLL_SEC", 20), // how often code re-checks the market
-    candleInterval: str("CANDLE_INTERVAL", "4h"), // backtests: 1-minute and 15-minute candles lost money in every test
+    candleInterval: str("CANDLE_INTERVAL", "1d"), // the lab: daily trend + volatility exits was the only family profitable on the unseen third
     aiCooldownSec: num("AI_COOLDOWN_SEC", 120), // min gap between AI buy questions about the same coin
     exitAiCooldownSec: num("EXIT_AI_COOLDOWN_SEC", 180), // min gap between AI sell questions while holding (stops still run every tick)
 
     // Hard risk limits (USD)
-    maxTradeUsd: num("MAX_TRADE_USD", 100),
-    maxPositionUsd: num("MAX_POSITION_USD", 100),
+    // Sizing: each buy gets an equal share of the account (account value ÷ MAX_POSITIONS), keeping CASH_RESERVE_PCT in USDT.
+    // MAX_TRADE_USD / MAX_POSITION_USD are now safety ceilings that only stop mistakes.
+    maxPositions: num("MAX_POSITIONS", 2), // coins held at once (discovered coins count too)
+    minTradeUsd: num("MIN_TRADE_USD", 20), // below this, fees and gas eat too much of the profit
+    cashReservePct: num("CASH_RESERVE_PCT", 5), // % of the account always left in USDT
+    maxTradeUsd: num("MAX_TRADE_USD", 1000),
+    maxPositionUsd: num("MAX_POSITION_USD", 1000),
     dailyLossLimitUsd: num("DAILY_LOSS_LIMIT_USD", 10),
     maxTradesPerDay: num("MAX_TRADES_PER_DAY", 10),
     maxConsecutiveLosses: num("MAX_CONSECUTIVE_LOSSES", 3),
@@ -274,13 +279,13 @@ export function loadConfig() {
     // Exits: "fixed" uses the % settings above; "atr" sizes stop/target/trailing from each coin's own volatility
     exitMode: str("EXIT_MODE", "atr") as "fixed" | "atr",
     atrStopMult: num("ATR_STOP_MULT", 2),
-    atrTargetMult: num("ATR_TARGET_MULT", 4),
-    atrTrailMult: num("ATR_TRAIL_MULT", 2),
-    atrTrailStartMult: num("ATR_TRAIL_START_MULT", 3),
+    atrTargetMult: num("ATR_TARGET_MULT", 8), // exit study: the old 4x (capped at 25%) sold winners that kept rising
+    atrTrailMult: num("ATR_TRAIL_MULT", 3),
+    atrTrailStartMult: num("ATR_TRAIL_START_MULT", 2),
     // ATR_TARGET_MULT=0 means no profit target: the trailing stop and trend exits decide.
     // Caps keep volatility-scaled exits sane: target ≤25%, trailing ≤8%, trailing start ≤15%. UNCAPPED_EXITS=true lifts them
     // (target and trailing can then follow a big trend; the stop loss stays capped at 8%).
-    uncappedExits: bool("UNCAPPED_EXITS", false),
+    uncappedExits: bool("UNCAPPED_EXITS", true),
 
     // Economics: round-trip fees + gas must be under this fraction of the take-profit target
     maxCostVsTarget: num("MAX_COST_VS_TARGET", 0.5),
@@ -302,6 +307,8 @@ export function loadConfig() {
     throw new Error(`APPROVAL_MODE=telegram needs TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID`);
   }
   if (cfg.maxTradeUsd > cfg.maxPositionUsd) throw new Error(`MAX_TRADE_USD cannot exceed MAX_POSITION_USD`);
+  if (!(cfg.maxPositions >= 1 && cfg.maxPositions <= 10)) throw new Error(`MAX_POSITIONS must be 1-10`);
+  if (!(cfg.cashReservePct >= 0 && cfg.cashReservePct < 50)) throw new Error(`CASH_RESERVE_PCT must be 0-49`);
   return cfg;
 }
 

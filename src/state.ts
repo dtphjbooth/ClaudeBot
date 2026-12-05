@@ -19,7 +19,7 @@ export interface Position {
 }
 
 export interface BotState {
-  position: Position | null;
+  positions: Position[]; // up to MAX_POSITIONS coins at once, at most one position per coin
   day: string; // YYYY-MM-DD (UTC)
   realizedPnlTodayUsd: number;
   tradesToday: number;
@@ -52,7 +52,7 @@ export class Store {
     this.pricesFile = path.join(dataDir, "prices.jsonl");
     this.tradesFile = path.join(dataDir, "trades.jsonl"); // fills only, for the dashboard's equity curve
     const fresh: BotState = {
-      position: null,
+      positions: [],
       day: today(),
       realizedPnlTodayUsd: 0,
       tradesToday: 0,
@@ -72,7 +72,12 @@ export class Store {
     if (!this.state.bench) this.state.bench = {};
     if (!this.state.startedAt) this.state.startedAt = new Date().toISOString();
     this.freshStart = !fs.existsSync(this.file);
-    if (this.state.position && !this.state.position.asset) this.state.position = null; // pre-multi-coin state
+    // Older saves held a single `position`: carry it over so an open trade isn't forgotten
+    const old = (this.state as any).position as Position | null | undefined;
+    if (!Array.isArray(this.state.positions)) this.state.positions = [];
+    if (old && old.asset && !this.state.positions.some((p) => p.asset === old.asset)) this.state.positions.push(old);
+    delete (this.state as any).position;
+    this.state.positions = this.state.positions.filter((p) => p && p.asset);
     this.rollDay();
   }
 
@@ -126,6 +131,10 @@ export class Store {
         return null;
       }
     }).filter(Boolean);
+  }
+
+  positionFor(asset: string) {
+    return this.state.positions.find((p) => p.asset === asset) ?? null;
   }
 
   get journalPath() {

@@ -15,7 +15,7 @@ Journal        -> every decision + reason to journal.jsonl    src/state.ts
 
 ## What the bot can and can't do
 
-**It can:** buy and sell the coins in `ASSETS` against USDT from its own wallet, one coin at a time, and approve the router for the exact trade amount only.
+**It can:** buy and sell the coins in `ASSETS` against USDT from its own wallet, up to `MAX_POSITIONS` coins at once (default 2, each an equal share of the account, 5% kept in USDT, $20 minimum), and approve the router for the exact trade amount only.
 
 **Coins:** on BNB Chain, everything except BNB is a **Binance-Peg** token: issued by Binance and backed 1:1 by coins Binance holds. They track the real price, but you're trusting Binance's reserves. **XLM and EGLD are not included**: its Binance-Peg token trades only a few thousand dollars a day, and lookalike "XLM" tokens on BNB Chain are a scam risk.
 

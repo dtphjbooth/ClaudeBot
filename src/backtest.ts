@@ -384,10 +384,12 @@ export async function simulate(
       if (!best || score > best.score) best = { coin, i, setup, score, snap };
     }
     if (!best) continue;
-    // Split the money across the free slots. sizePct: trade a share of the account value instead of the fixed cap.
-    const perSlot = (cash * 0.98) / (maxPositions - open.length);
-    const size = opts.sizePct ? Math.min(((cash + invested) * opts.sizePct) / 100, perSlot) : Math.min(cfg.maxTradeUsd, perSlot);
-    if (size < 5) continue;
+    // Same sizing as the live bot: an equal share of the account (value ÷ positions), never touching the USDT reserve.
+    // sizePct: a fixed share of the account per trade instead.
+    const equityNow = cash + invested;
+    const free = cash - (equityNow * cfg.cashReservePct) / 100;
+    const size = Math.min(cfg.maxTradeUsd, free, opts.sizePct ? (equityNow * opts.sizePct) / 100 : equityNow / maxPositions);
+    if (size < Math.max(5, cfg.minTradeUsd)) continue;
     const levels = exitLevels(cfg, best.snap);
     const side = sideOf(best.coin), gas = costFor(best.coin).gasUsd;
     const costPct = side * 2 * 100 + ((gas * 2) / size) * 100;
@@ -569,7 +571,8 @@ export interface BacktestReport {
   pickFamily: Family | null;
   bestSingle: Combo | null; // best single combination on the tuning period (the old way of choosing)
   pickTradable: { tune: Lite; check: Lite } | null; // wide runs: the pick on the bot's own coins only
-  sizes: SizeRun[]; // the pick over the whole period at different trade sizes
+  sizes: SizeRun[]; // the pick over the whole period holding 1, 2 or 3 coins at once
+  maxPositions?: number; // the live setting when the lab ran
   exits: ExitStudy | null; // are we selling too early? the pick with different exits, plus re-entry
   families: Family[];
   pickByCoin: Record<string, { trades: number; pnlUsd: number }>;
@@ -705,6 +708,7 @@ export async function runBacktest(
   };
 
   const styles: EntryStyle[] = ["trend", "pullback", "both"];
+  const posOptionB = cfg.maxPositions > 1 ? cfg.maxPositions : 3; // 1 coin vs the live setting (or 3 if the bot is set to 1)
   await progress?.(`Replaying ${intervals.length * styles.length * 16} combinations…`);
   const cfgFor = (iv: string, entryStyle: EntryStyle, regimeFilter: boolean, sentimentFilter: boolean, exitMode: "fixed" | "atr"): Config => ({
     ...cfg,
@@ -726,13 +730,13 @@ export async function runBacktest(
       for (const regimeFilter of [false, true])
         for (const sentimentFilter of [false, true])
           for (const exitMode of ["fixed", "atr"] as const)
-            for (const maxPositions of [1, 3]) {
+            for (const maxPositions of [1, posOptionB]) {
               const c = cfgFor(iv, entryStyle, regimeFilter, sentimentFilter, exitMode);
               const tune = lite(await simulate("", series, c, costFn, startCash, tuneTo, { fromTime: start, toTime: tuneTo, maxPositions }));
               const check = lite(await simulate("", series, c, costFn, startCash, tuneTo, { fromTime: tuneTo, toTime: end, maxPositions }));
               const totalTrades = tune.trades + check.trades;
               combos.push({
-                name: `${iv} · ${entryStyle === "both" ? "trend+pullback" : entryStyle} · ${regimeFilter ? "bear switch" : "no bear switch"} · ${sentimentFilter ? "sentiment" : "no sentiment"} · ${exitMode === "atr" ? "volatility exits" : "fixed exits"} · ${maxPositions === 1 ? "1 position" : "3 positions"}`,
+                name: `${iv} · ${entryStyle === "both" ? "trend+pullback" : entryStyle} · ${regimeFilter ? "bear switch" : "no bear switch"} · ${sentimentFilter ? "sentiment" : "no sentiment"} · ${exitMode === "atr" ? "volatility exits" : "fixed exits"} · ${maxPositions === 1 ? "1 position" : `${maxPositions} positions`}`,
                 interval: iv,
                 entryStyle,
                 regimeFilter,
@@ -795,17 +799,14 @@ export async function runBacktest(
         check: lite(await simulate("", own, c, costFn, startCash, tuneTo, { fromTime: tuneTo, toTime: end, maxPositions: pick.maxPositions })),
       };
     }
-    // Trade size: the same strategy over the whole period with bigger trades, one position at a time (as the live bot trades).
-    // The daily loss limit scales with the trade size.
-    await progress?.("Testing trade sizes…");
+    // Coins at once: the pick over the whole period holding 1, 2 or 3 coins, each an equal share of the account
+    await progress?.("Testing 1, 2 and 3 coins at once…");
     const sizeSeries = own.size ? own : all;
-    const basePct = (cfg.maxTradeUsd / startCash) * 100;
-    for (const pct of [null, 25, 50, 100] as const) {
-      const cc = pct ? { ...c, dailyLossLimitUsd: cfg.dailyLossLimitUsd * (pct / basePct) } : c;
-      const r = await simulate("", sizeSeries, cc, costFn, startCash, tuneTo, { fromTime: start, toTime: end, maxPositions: 1, sizePct: pct ?? undefined });
+    for (const n of [1, 2, 3]) {
+      const r = await simulate("", sizeSeries, c, costFn, startCash, tuneTo, { fromTime: start, toTime: end, maxPositions: n });
       sizes.push({
-        label: pct ? `${pct}% of the account per trade` : `Current cap ($${Math.round(cfg.maxTradeUsd)} a trade)`,
-        pct,
+        label: `${n} coin${n > 1 ? "s" : ""} at a time (~${Math.round((100 - cfg.cashReservePct) / n)}% each)${n === cfg.maxPositions ? " ← live setting" : ""}`,
+        pct: Math.round(100 / n),
         pnlUsd: r.pnlUsd,
         returnPct: r.returnPct,
         maxDrawdownPct: r.maxDrawdownPct,
@@ -814,14 +815,14 @@ export async function runBacktest(
       });
     }
   }
-  // Exit study: the pick, one position at a time on the bot's own coins, with different exits and with re-entry
+  // Exit study: the pick, holding as many coins as the live bot (MAX_POSITIONS), on the bot's own coins, with different exits and re-entry
   let exits: ExitStudy | null = null;
   if (pick) {
     await progress?.("Testing exits and re-entry…");
     const base = cfgFor(pick.interval, pick.entryStyle, pick.regimeFilter, pick.sentimentFilter, pick.exitMode);
     const ser = ownSeries(pick.interval).size ? ownSeries(pick.interval) : byInterval.get(pick.interval)!;
     const run = async (c: Config, reentry: boolean, from: number, to: number) =>
-      simulate("", ser, c, costFn, startCash, tuneTo, { fromTime: from, toTime: to, maxPositions: 1, reentry });
+      simulate("", ser, c, costFn, startCash, tuneTo, { fromTime: from, toTime: to, maxPositions: cfg.maxPositions, reentry });
     const variant = async (targetMult: number | null, trailMult: number, startMult: number, reentry: boolean): Promise<ExitVariant> => {
       const c: Config =
         targetMult === null
@@ -951,6 +952,7 @@ export async function runBacktest(
     bestSingle,
     pickTradable,
     sizes,
+    maxPositions: cfg.maxPositions,
     exits,
     families,
     pickByCoin,
@@ -966,7 +968,7 @@ export async function runBacktest(
             EXIT_MODE: pick.exitMode,
             EXIT_CONFIRM_BARS: "2",
             DIP_BUYS: "false",
-            ...(pick.maxPositions > 1 ? { MAX_POSITIONS: `${pick.maxPositions} (not live yet: ask Claude to add multi-position trading)` } : {}),
+            MAX_POSITIONS: String(pick.maxPositions),
           }
         : null,
     fearGreedAvailable: fg.length > 0,
@@ -1003,7 +1005,7 @@ export function formatReport(r: BacktestReport): string {
     );
     if (r.sizes.length)
       lines.push(
-        `Trade size (pick over all ${r.days} days, 1 position${r.wide ? ", bot's coins only" : ""}: P&L · worst drop from a peak · trades):`,
+        `Coins at once (pick over all ${r.days} days${r.wide ? ", bot's coins only" : ""}: P&L · worst drop from a peak · trades):`,
         ...r.sizes.map((z) => `• ${z.label}: ${money(z.pnlUsd)} (${pc(z.returnPct)}) · −${z.maxDrawdownPct.toFixed(1)}% · ${z.trades}`),
         "",
       );
@@ -1033,7 +1035,7 @@ export function formatExitStudy(r: BacktestReport): string {
   const v = (x: ExitVariant) => `${x.name}: ${money(x.tune.pnlUsd)} tuning, ${money(x.check.pnlUsd)} unseen, ${x.trades} trades, avg win +${((x.tune.avgWinPct * x.tune.trades + x.check.avgWinPct * x.check.trades) / Math.max(1, x.trades)).toFixed(1)}%`;
   const top = [...e.variants].sort((a, b) => b.tune.pnlUsd - a.tune.pnlUsd).slice(0, 5);
   const lines = [
-    `🚪 Exit study: is the bot selling too early? (pick, 1 position${r.wide ? ", bot's coins only" : ""}, ${e.variants.length} exit variations)`,
+    `🚪 Exit study: is the bot selling too early? (pick, ${r.maxPositions ?? 1} coin${(r.maxPositions ?? 1) > 1 ? "s" : ""} at a time${r.wide ? ", bot's coins only" : ""}, ${e.variants.length} exit variations)`,
     "",
     "How winners exited with the current settings:",
     ...e.winnersByExit.map((w) => `• ${w.reason}: ${w.count} (avg ${pc(w.avgPct)})`),

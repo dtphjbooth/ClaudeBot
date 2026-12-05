@@ -1,6 +1,8 @@
 // End-to-end strategy lab with a fake Binance feed: downloads -> 24 combinations -> walk-forward -> report.
 process.env.ANTHROPIC_API_KEY ??= "test";
 process.env.APPROVAL_MODE = "off";
+// Older, tighter exits make more trades on this short fake history, so the pick, family, coins-at-once and exit-study paths all run
+Object.assign(process.env, { ATR_TARGET_MULT: "4", ATR_TRAIL_MULT: "2", ATR_TRAIL_START_MULT: "3", UNCAPPED_EXITS: "false" });
 import assert from "node:assert/strict";
 import { loadConfig } from "../src/config.js";
 import { runBacktest, formatReport, formatExitStudy, INTERVAL_MS } from "../src/backtest.js";
@@ -30,7 +32,7 @@ const r = await runBacktest(cfg, assets, 120, { feePct: 0.1, slippagePct: 0.05, 
 });
 assert.equal(r.combos.length, 96, "2 candle sizes x 3 entries x bear switch x sentiment x exits x positions");
 assert.ok(r.combos.some((c) => c.entryStyle === "both"), "trend+pullback combined is tested");
-assert.ok(r.combos.some((c) => c.maxPositions === 3) && r.combos.some((c) => c.regimeFilter));
+assert.ok(r.combos.some((c) => c.maxPositions === cfg.maxPositions) && r.combos.some((c) => c.regimeFilter), "1 coin vs the live MAX_POSITIONS");
 assert.ok(r.checks.length >= 1 && Number.isFinite(r.hold.btcTunePct));
 assert.equal(r.costs[assets[0].name].measured, true);
 assert.ok(r.families.length === 12 && r.families.every((f) => f.total === 8), "12 families x 8 variations");
@@ -41,7 +43,7 @@ if (r.pick) {
   const live = r.families.filter((f) => r.combos.some((c) => c.tune.trades >= 15 && famOf(c) === f.name));
   assert.equal(famOf(r.pick), fam.name, "pick belongs to its family");
   assert.ok(live.every((f) => f.tuneProfitable / f.total <= fam.tuneProfitable / fam.total), "chosen family has the most profitable variations");
-  assert.equal(r.sizes.length, 4, "current cap + 25/50/100%");
+  assert.equal(r.sizes.length, 3, "1, 2 and 3 coins at once");
   assert.ok(r.sizes.every((z) => Number.isFinite(z.pnlUsd) && z.maxDrawdownPct >= 0));
   const e = r.exits!;
   assert.equal(e.variants.length, 34, "current ± re-entry + 4 targets x 2 trails x 2 starts x re-entry");
@@ -51,7 +53,7 @@ if (r.pick) {
   const exitText = formatExitStudy(r);
   assert.ok(exitText.length < 4000, `exit study fits a Telegram message (${exitText.length})`);
   console.log(`✓ exit study: ${e.variants.length} variations, ${e.reentryEffect.reentryTrades} re-entries, ${exitText.length} chars`);
-  console.log(`✓ family pick (${fam.name}) and trade sizes: ${r.sizes.map((z) => `${z.pct ?? "cap"} ${z.pnlUsd.toFixed(2)}`).join(", ")}`);
+  console.log(`✓ family pick (${fam.name}) and trade sizes: ${r.sizes.map((z) => `${z.label.split(" ")[0]} coins ${z.pnlUsd.toFixed(2)}`).join(", ")}`);
 } else console.log("(no pick on fake data: family/size checks skipped)");
 assert.equal(r.pickTradable, null, "tradable-only result is for wide runs");
 const big = await runBacktest(cfg, assets.slice(0, 1), 120, { feePct: 0.1, slippagePct: 0.05, gasUsd: 0.03 }, { capital: 2000, fearGreed });
