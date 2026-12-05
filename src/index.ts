@@ -389,6 +389,8 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
         openedAt: new Date().toISOString(),
       });
       store.save();
+      // Coins you already owned count as money put in (at today's value), so adopting them isn't shown as profit
+      await recordCashMove(b.base * price, false);
       store.journal({ event: "adopt", asset: coin, amount: b.base, price });
       return `🛡 Now managing ${b.base.toPrecision(5)} ${coin} from $${price.toPrecision(6)}: stop −${cfg.stopLossPct}%, target +${cfg.takeProfitPct}%, trailing after +${cfg.trailingStartPct}%. Profit/loss is measured from today's price (the real buy price is unknown).`;
     }
