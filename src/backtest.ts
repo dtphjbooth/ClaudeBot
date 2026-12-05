@@ -497,6 +497,7 @@ export interface BacktestReport {
   hold: { tuneAvgPct: number; checkAvgPct: number; btcTunePct: number; btcCheckPct: number };
   combos: Combo[];
   pick: Combo | null;
+  families: { name: string; profitable: number; total: number; avgPnl: number; avgTrades: number }[];
   pickByCoin: Record<string, { trades: number; pnlUsd: number }>;
   checks: { label: string; pass: boolean; detail: string; info?: boolean }[];
   passed: boolean;
@@ -527,9 +528,15 @@ export async function runBacktest(
     measuredCosts?: Record<string, BacktestCosts>; // by coin name, from live quotes
     wide?: boolean;
     fearGreed?: { t: number; v: number }[];
+    capital?: number; // starting money for the test (trade size scales with it)
   } = {},
 ): Promise<BacktestReport> {
   const { progress } = opts;
+  // Larger test sums: keep the same proportions as the live settings (trade = MAX_TRADE_USD / PAPER_START_USD of the account)
+  if (opts.capital && opts.capital !== cfg.paperStartUsd) {
+    const ratio = opts.capital / cfg.paperStartUsd;
+    cfg = { ...cfg, paperStartUsd: opts.capital, maxTradeUsd: cfg.maxTradeUsd * ratio, maxPositionUsd: cfg.maxPositionUsd * ratio, dailyLossLimitUsd: cfg.dailyLossLimitUsd * ratio };
+  }
   // Universe: the bot's coins, plus (wide) the most traded coins on Binance for research
   const universe = new Map<string, { feed: string; tradable: boolean }>();
   for (const a of assets) universe.set(a.name, { feed: a.feedSymbol, tradable: true });
@@ -697,6 +704,21 @@ export async function runBacktest(
       ]
     : [{ label: "A combination with enough trades", pass: false, detail: `none had ${minTune}+ trades in the tuning period` }];
   const passed = checks.filter((c) => !c.info).every((c) => c.pass);
+  // Families: candle size + entry style + exit style, across the filter/position variations (robustness at a glance)
+  const famMap = new Map<string, Combo[]>();
+  for (const x of combos) {
+    const k = `${x.interval} · ${x.entryStyle} · ${x.exitMode === "atr" ? "volatility exits" : "fixed exits"}`;
+    famMap.set(k, [...(famMap.get(k) ?? []), x]);
+  }
+  const families = [...famMap.entries()]
+    .map(([name, xs]) => ({
+      name,
+      profitable: xs.filter((x) => x.totalPnl > 0).length,
+      total: xs.length,
+      avgPnl: xs.reduce((a, x) => a + x.totalPnl, 0) / xs.length,
+      avgTrades: xs.reduce((a, x) => a + x.totalTrades, 0) / xs.length,
+    }))
+    .sort((a, b) => b.avgPnl - a.avgPnl);
   return {
     ranAt: new Date().toISOString(),
     days,
@@ -710,6 +732,7 @@ export async function runBacktest(
     hold,
     combos,
     pick,
+    families,
     pickByCoin,
     checks,
     passed,
@@ -738,7 +761,7 @@ export function formatReport(r: BacktestReport): string {
   const idle = r.combos.length - top.length;
   const measured = Object.entries(r.costs).filter(([, c]) => c.measured);
   const lines = [
-    `📊 Strategy lab v3: ${r.days} days, ${r.coins.length} coins${r.wide ? ` (wide: ${r.tradableCoins.length} tradable + top Binance coins for research)` : ""}, code rules only`,
+    `📊 Strategy lab v3: ${r.days} days, $${Math.round(r.startCash)} start, ${r.coins.length} coins${r.wide ? ` (wide: ${r.tradableCoins.length} tradable + top Binance coins for research)` : ""}, code rules only`,
     `Chosen on the first ${r.tuneDays} days, checked on the last ${r.checkDays} (unseen). ${measured.length ? `Real costs measured for ${measured.length} coins` : "Default costs"}${r.fearGreedAvailable ? "" : " · Fear & Greed unavailable (sentiment tests can't buy)"}.`,
     `Buy and hold for comparison: coins avg ${pc(r.hold.tuneAvgPct)} then ${pc(r.hold.checkAvgPct)} · BTC ${pc(r.hold.btcTunePct)} then ${pc(r.hold.btcCheckPct)}`,
     "",
@@ -761,6 +784,9 @@ export function formatReport(r: BacktestReport): string {
     r.passed && r.suggestedVariables
       ? `→ Passes. To use it, set in Railway: ${Object.entries(r.suggestedVariables).map(([k, v]) => `${k}=${v}`).join(", ")}. Then paper trade to confirm.`
       : "→ Nothing passes yet. Don't trade real money on this strategy.",
+    "",
+    "Strategy families (variations profitable · average P&L · trades):",
+    ...r.families.slice(0, 4).map((f) => `${f.profitable === f.total ? "🟢" : f.profitable > f.total / 2 ? "🟡" : "🔴"} ${f.name}: ${f.profitable}/${f.total} · ${money(f.avgPnl)} · ~${Math.round(f.avgTrades)}`),
     "",
     "Top 6 over the whole period:",
     ...top.slice(0, 6).map(line),

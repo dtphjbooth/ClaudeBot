@@ -243,6 +243,7 @@ function render(d) {
     $("btChecks").innerHTML =
       '<div style="margin-bottom:6px">Buy and hold: coins ' + pc(br.hold.tuneAvgPct) + ' then ' + pc(br.hold.checkAvgPct) + ' · BTC ' + pc(br.hold.btcTunePct) + ' then ' + pc(br.hold.btcCheckPct) + '</div>' +
       (p ? '<div style="margin-bottom:6px">Best on tuning: <b>' + esc(p.name) + '</b> · tuning <span class="' + cls(p.tune.pnlUsd) + '">' + signed(p.tune.pnlUsd) + '</span> · unseen <span class="' + cls(p.check.pnlUsd) + '">' + signed(p.check.pnlUsd) + '</span></div>' : '') +
+      (br.families ? '<div style="margin:6px 0"><b>Strategy families</b> ' + br.families.slice(0, 4).map((f) => '<div>' + (f.profitable === f.total ? '🟢' : f.profitable > f.total / 2 ? '🟡' : '🔴') + ' ' + esc(f.name) + ' <span class="muted">' + f.profitable + '/' + f.total + ' profitable · avg ' + signed(f.avgPnl) + ' · ~' + Math.round(f.avgTrades) + ' trades</span></div>').join("") + '</div>' : '') +
       br.checks.map((c) => '<div>' + (c.info ? (c.pass ? '➕' : '➖') : c.pass ? '✅' : '❌') + ' ' + esc(c.label) + ' <span class="muted">' + esc(c.detail) + '</span></div>').join("") +
       '<div style="margin:6px 0 10px"><b class="' + (br.passed ? 'good' : 'bad') + '">' + (br.passed ? 'Passes: set ' + Object.entries(br.suggestedVariables).map(([k, v]) => k + '=' + v).join(', ') : 'Nothing passes yet') + '</b></div>';
     const rows = [...br.combos].sort((a, b) => b.totalPnl - a.totalPnl);

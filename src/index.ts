@@ -163,7 +163,7 @@ const lastBacktest = (): BacktestReport | null => {
   }
 };
 
-async function startBacktest(days: number, wide: boolean) {
+async function startBacktest(days: number, wide: boolean, capital?: number) {
   backtestRunning = true;
   try {
     // Real costs: quote a normal-sized buy on-chain for each coin (pool fees along the route, price impact, gas)
@@ -171,7 +171,8 @@ async function startBacktest(days: number, wide: boolean) {
     for (const a of activeAssets) {
       try {
         // Price impact = how much worse a normal-sized buy fills than a tiny one (both include the same pool fees)
-        const q = await exec.quote(a, "buy", cfg.maxTradeUsd, nativeUsd || 600);
+        const tradeSize = capital ? (cfg.maxTradeUsd * capital) / cfg.paperStartUsd : cfg.maxTradeUsd; // measure at the size the test will trade
+        const q = await exec.quote(a, "buy", tradeSize, nativeUsd || 600);
         const tiny = await exec.quote(a, "buy", 1, nativeUsd || 600);
         const impact = Math.max(0, ((q.price - tiny.price) / tiny.price) * 100);
         measuredCosts[a.name] = { feePct: +q.feePct.toFixed(3), slippagePct: +Math.min(impact + 0.02, 2).toFixed(3), gasUsd: +q.gasUsd.toFixed(3) };
@@ -190,7 +191,7 @@ async function startBacktest(days: number, wide: boolean) {
       activeAssets,
       days,
       { feePct: cfg.backtestFeePct, slippagePct: cfg.backtestSlippagePct, gasUsd: cfg.backtestGasUsd },
-      { progress: (msg) => console.log("backtest:", msg), measuredCosts, wide, fearGreed },
+      { progress: (msg) => console.log("backtest:", msg), measuredCosts, wide, fearGreed, capital },
     );
     fs.writeFileSync(backtestFile, JSON.stringify(report));
     store.journal({ event: "backtest", days, wide, passed: report.passed, pick: report.pick?.name });
@@ -292,8 +293,10 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
       const parts = (arg ?? "").toLowerCase().split(/\s+/);
       const days = Math.min(Math.max(parseInt(parts[0] ?? "", 10) || 365, 60), 730);
       const wide = parts.includes("wide");
-      void startBacktest(days, wide);
-      return `📊 Strategy lab v3 started: ${days} days, ${activeAssets.length} coins${wide ? " + the 30 most traded Binance coins (research)" : ""}. Testing 4-hour and daily candles × trend vs pullback × bear-market switch × sentiment × fixed vs volatility exits × 1 vs 3 positions (64 combinations), with real per-coin costs and a buy-and-hold comparison. Takes several minutes${wide ? " (longer for wide)" : ""}; results will arrive here and on the dashboard.`;
+      const capArg = parts.find((x) => x.startsWith("capital="));
+      const capital = capArg ? Math.min(Math.max(Number(capArg.split("=")[1]) || 0, 50), 1_000_000) : undefined;
+      void startBacktest(days, wide, capital || undefined);
+      return `📊 Strategy lab v3 started: ${days} days, $${capital ?? cfg.paperStartUsd} start, ${activeAssets.length} coins${wide ? " + the 30 most traded Binance coins (research)" : ""}. Testing 4-hour and daily candles × trend vs pullback × bear-market switch × sentiment × fixed vs volatility exits × 1 vs 3 positions (64 combinations), with real per-coin costs and a buy-and-hold comparison. Takes several minutes${wide ? " (longer for wide)" : ""}; results will arrive here and on the dashboard.`;
     }
     case "/adopt": {
       if (cfg.mode !== "live") return "/adopt is for live mode (paper holdings are always tracked).";
@@ -349,7 +352,7 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
       ].join("\n");
     }
     default:
-      return "Commands: /status /scan /discover /backtest DAYS [wide] /testbuy COIN /adopt COIN /stop /resume /clearhalt /calibration /repin";
+      return "Commands: /status /scan /discover /backtest DAYS [wide] [capital=N] /testbuy COIN /adopt COIN /stop /resume /clearhalt /calibration /repin";
   }
 });
 

@@ -32,6 +32,10 @@ assert.equal(r.combos.length, 64, "2 candle sizes x 2 entries x bear switch x se
 assert.ok(r.combos.some((c) => c.maxPositions === 3) && r.combos.some((c) => c.regimeFilter));
 assert.ok(r.checks.length >= 1 && Number.isFinite(r.hold.btcTunePct));
 assert.equal(r.costs[assets[0].name].measured, true);
+assert.ok(r.families.length === 8 && r.families.every((f) => f.total === 8), "8 families x 8 variations");
+const big = await runBacktest(cfg, assets.slice(0, 1), 120, { feePct: 0.1, slippagePct: 0.05, gasUsd: 0.03 }, { capital: 2000, fearGreed });
+assert.equal(big.startCash, 2000);
+console.log("✓ capital option and strategy families");
 assert.equal(r.costs[assets[1].name].measured, false);
 assert.ok(r.combos.every((c) => Number.isFinite(c.tune.pnlUsd) && Number.isFinite(c.check.pnlUsd)), "both windows produce sane results");
 assert.ok(r.combos.some((c) => c.sentimentFilter && c.totalTrades > 0), "sentiment combinations can trade when data exists");
