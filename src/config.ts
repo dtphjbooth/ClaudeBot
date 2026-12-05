@@ -32,45 +32,71 @@ export interface TokenInfo {
   decimals: number;
 }
 
+// A tradable asset: the on-chain token plus the market-data symbol used for its candles
+export interface Asset extends TokenInfo {
+  name: string; // what you call it: ETH, BTC, SOL...
+  feedSymbol: string; // Binance market-data symbol, e.g. SOLUSDT
+}
+
 export interface ChainConfig {
   name: ChainName;
   chainId: number;
   defaultRpc: string;
-  // Uniswap v3 contracts (addresses from Uniswap's official deployment docs)
-  swapRouter02: Address;
+  dexName: string;
+  // Uniswap-v3-style contracts (router uses the SwapRouter02 / IV3SwapRouter interface)
+  router: Address;
   quoterV2: Address;
   nativeSymbol: string;
-  // The trading pair: base = the asset we buy/sell, quote = the stablecoin we hold when flat
-  base: TokenInfo;
-  quote: TokenInfo;
-  poolFee: number; // Uniswap fee tier in hundredths of a bip: 500 = 0.05%
-  priceFeedSymbol: string; // market data symbol for candles
+  wrappedNative: TokenInfo; // used as the middle hop when there's no direct pool
+  quote: TokenInfo; // the stablecoin the bot holds when flat
+  nativeFeedSymbol: string; // to price gas
+  feeTiers: number[]; // pool fee tiers to search, in hundredths of a bip
+  assets: Record<string, Asset>; // everything this chain can trade
 }
 
 export const CHAINS: Record<ChainName, ChainConfig> = {
-  base: {
-    name: "base",
-    chainId: 8453,
-    defaultRpc: "https://mainnet.base.org",
-    swapRouter02: "0x2626664c2603336E57B271c5C0b26F421741e481",
-    quoterV2: "0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a",
-    nativeSymbol: "ETH",
-    base: { symbol: "WETH", address: "0x4200000000000000000000000000000000000006", decimals: 18 },
-    quote: { symbol: "USDC", address: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", decimals: 6 },
-    poolFee: 500,
-    priceFeedSymbol: "ETHUSDT",
-  },
+  // BNB Chain + PancakeSwap v3. Addresses: PancakeSwap developer docs (contracts/v3/addresses).
+  // Coins other than BNB are Binance-Peg tokens: issued by Binance, backed 1:1 by coins it holds.
   bnb: {
     name: "bnb",
     chainId: 56,
     defaultRpc: "https://bsc-dataseed.bnbchain.org",
-    swapRouter02: "0xB971eF87ede563556b2ED4b1C0b0019111Dd85d2",
-    quoterV2: "0x78D78E420Da98ad378D7799bE8f4AF69033EB077",
+    dexName: "PancakeSwap v3",
+    router: "0x13f4EA83D0bd40E75C8222255bc855a974568Dd4", // SmartRouter
+    quoterV2: "0xB048Bbc1Ee6b733FFfCFb9e9CeF7375518e25997",
     nativeSymbol: "BNB",
-    base: { symbol: "WBNB", address: "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c", decimals: 18 },
+    wrappedNative: { symbol: "WBNB", address: "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c", decimals: 18 },
     quote: { symbol: "USDT", address: "0x55d398326f99059fF775485246999027B3197955", decimals: 18 },
-    poolFee: 500,
-    priceFeedSymbol: "BNBUSDT",
+    nativeFeedSymbol: "BNBUSDT",
+    feeTiers: [100, 500, 2500, 10000],
+    assets: {
+      BNB: { name: "BNB", symbol: "WBNB", address: "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c", decimals: 18, feedSymbol: "BNBUSDT" },
+      ETH: { name: "ETH", symbol: "ETH", address: "0x2170Ed0880ac9A755fd29B2688956BD959F933F8", decimals: 18, feedSymbol: "ETHUSDT" },
+      BTC: { name: "BTC", symbol: "BTCB", address: "0x7130d2A12B9BCbFAe4f2634d864A1Ee1Ce3Ead9c", decimals: 18, feedSymbol: "BTCUSDT" },
+      SOL: { name: "SOL", symbol: "SOL", address: "0x570A5D26f7765Ecb712C0924E4De545B89fD43dF", decimals: 18, feedSymbol: "SOLUSDT" },
+      XRP: { name: "XRP", symbol: "XRP", address: "0x1D2F0da169ceB9fC7B3144628dB156f3F6c60dBE", decimals: 18, feedSymbol: "XRPUSDT" },
+      ADA: { name: "ADA", symbol: "ADA", address: "0x3EE2200Efb3400fAbB9AacF31297cBdD1d435D47", decimals: 18, feedSymbol: "ADAUSDT" },
+      DOGE: { name: "DOGE", symbol: "DOGE", address: "0xbA2aE424d960c26247Dd6c32edC70B295c744C43", decimals: 8, feedSymbol: "DOGEUSDT" },
+      // XLM deliberately left out: the Binance-Peg XLM token trades only a few thousand dollars a day,
+      // so swaps would suffer heavy price impact. Lookalike "XLM" tokens on BNB Chain are a scam risk.
+    },
+  },
+  // Base + Uniswap v3. Addresses: Uniswap's official Base deployment docs.
+  base: {
+    name: "base",
+    chainId: 8453,
+    defaultRpc: "https://mainnet.base.org",
+    dexName: "Uniswap v3",
+    router: "0x2626664c2603336E57B271c5C0b26F421741e481", // SwapRouter02
+    quoterV2: "0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a",
+    nativeSymbol: "ETH",
+    wrappedNative: { symbol: "WETH", address: "0x4200000000000000000000000000000000000006", decimals: 18 },
+    quote: { symbol: "USDC", address: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", decimals: 6 },
+    nativeFeedSymbol: "ETHUSDT",
+    feeTiers: [100, 500, 3000, 10000],
+    assets: {
+      ETH: { name: "ETH", symbol: "WETH", address: "0x4200000000000000000000000000000000000006", decimals: 18, feedSymbol: "ETHUSDT" },
+    },
   },
 };
 
@@ -79,7 +105,7 @@ export type ApprovalMode = "telegram" | "off";
 export type TokenMode = "whitelist" | "open";
 
 export function loadConfig() {
-  const chainName = str("CHAIN", "base") as ChainName;
+  const chainName = str("CHAIN", "bnb") as ChainName;
   if (!CHAINS[chainName]) throw new Error(`CHAIN must be "base" or "bnb"`);
   const chain = CHAINS[chainName];
 
@@ -100,8 +126,20 @@ export function loadConfig() {
     );
   }
 
+  // Which coins to trade: comma-separated names from the chain's asset list
+  const wanted = str("ASSETS", Object.keys(chain.assets).join(","))
+    .split(",")
+    .map((a) => a.trim().toUpperCase())
+    .filter(Boolean);
+  const unknown = wanted.filter((a) => !chain.assets[a]);
+  if (unknown.length) {
+    throw new Error(`ASSETS not available on ${chain.name}: ${unknown.join(", ")}. Available: ${Object.keys(chain.assets).join(", ")}`);
+  }
+  const assets = wanted.map((a) => chain.assets[a]);
+
   const cfg = {
     chain,
+    assets,
     rpcUrl: str("RPC_URL", chain.defaultRpc),
     mode,
     approvalMode,

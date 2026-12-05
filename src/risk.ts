@@ -10,6 +10,7 @@ export interface TradeProposal {
   usdValue: number;
   quotedPrice: number; // effective price from the on-chain quote
   gasUsd: number;
+  feePct: number; // pool fees along the route, one way, in %
   isProtectiveExit: boolean; // stop loss / take profit / trailing / flatten-to-safety
 }
 
@@ -45,7 +46,7 @@ export function checkRisk(p: TradeProposal, s: BotState, snap: Snapshot, cfg: Co
   if (Date.now() - s.lastTradeAt < cfg.tradeCooldownSec * 1000) return { ok: false, rule: "trade cooldown" };
 
   // Economics: round-trip fees + gas must be small next to the expected move (use the take-profit target)
-  const poolFeePct = (cfg.chain.poolFee / 1_000_000) * 100 * 2;
+  const poolFeePct = p.feePct * 2; // round trip
   const gasPct = ((p.gasUsd * 2) / p.usdValue) * 100;
   if (poolFeePct + gasPct > cfg.takeProfitPct / 3)
     return { ok: false, rule: `fees+gas ${(poolFeePct + gasPct).toFixed(2)}% too big vs ${cfg.takeProfitPct}% target` };

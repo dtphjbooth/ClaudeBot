@@ -4,9 +4,10 @@ import fs from "node:fs";
 import path from "node:path";
 
 export interface Position {
+  asset: string; // ETH, BTC, SOL...
   entryPrice: number;
   peakPrice: number;
-  baseAmount: number; // how much of the base token we hold from this position
+  baseAmount: number; // how many coins we hold from this position
   costUsd: number;
   openedAt: string;
 }
@@ -18,10 +19,10 @@ export interface BotState {
   tradesToday: number;
   consecutiveLosses: number;
   lastTradeAt: number;
-  lastAiCallAt: number;
+  lastAiCallAt: Record<string, number>; // per coin
   haltedReason: string | null; // set by the risk engine; needs a human to clear
   paused: boolean; // set from Telegram /stop and /resume
-  paper: { quoteBalance: number; baseBalance: number } | null;
+  paper: { quoteBalance: number; holdings: Record<string, number> } | null;
   pinnedModel: string | null; // the exact model version the thresholds were tuned on
 }
 
@@ -46,14 +47,16 @@ export class Store {
       tradesToday: 0,
       consecutiveLosses: 0,
       lastTradeAt: 0,
-      lastAiCallAt: 0,
+      lastAiCallAt: {},
       haltedReason: null,
       paused: false,
-      paper: isPaper ? { quoteBalance: paperStartUsd, baseBalance: 0 } : null,
+      paper: isPaper ? { quoteBalance: paperStartUsd, holdings: {} } : null,
       pinnedModel: null,
     };
     this.state = fs.existsSync(this.file) ? { ...fresh, ...JSON.parse(fs.readFileSync(this.file, "utf8")) } : fresh;
-    if (isPaper && !this.state.paper) this.state.paper = fresh.paper;
+    if (isPaper && (!this.state.paper || !this.state.paper.holdings)) this.state.paper = fresh.paper;
+    if (typeof this.state.lastAiCallAt !== "object") this.state.lastAiCallAt = {};
+    if (this.state.position && !this.state.position.asset) this.state.position = null; // pre-multi-coin state
     this.rollDay();
   }
 
@@ -75,10 +78,10 @@ export class Store {
   }
 
   // A price mark once a minute, so the calibration report can see what happened after each AI answer.
-  mark(price: number) {
+  mark(prices: Record<string, number>) {
     if (Date.now() - this.lastMark < 60_000) return;
     this.lastMark = Date.now();
-    fs.appendFileSync(this.pricesFile, JSON.stringify({ t: Date.now(), p: price }) + "\n");
+    fs.appendFileSync(this.pricesFile, JSON.stringify({ t: Date.now(), p: prices }) + "\n");
   }
 
   get journalPath() {

@@ -1,21 +1,25 @@
 # AI Trader: Phase 1
 
-A crypto trend-following bot for **Base** (or BNB Chain). Code watches the market every few seconds. Claude is only asked when code spots a possible trend, and a hard-coded risk engine has the final say on every trade. Its wallet is a normal account you can view in MetaMask.
+A crypto trend-following bot that scans **BNB, ETH, BTC, SOL, XRP, ADA and DOGE** on BNB Chain (PancakeSwap v3), or ETH on Base (Uniswap v3). Code watches the market every few seconds. Claude is only asked when code spots a possible trend, and a hard-coded risk engine has the final say on every trade. Its wallet is a normal account you can view in MetaMask.
 
 ```
-Scout (code)   -> candles + indicators every POLL_SEC         src/market.ts
-Funnel (code)  -> breakout / momentum / exit triggers         src/triggers.ts
+Scout (code)   -> candles + indicators for every coin         src/market.ts
+Funnel (code)  -> triggers; strongest signal goes to the AI   src/triggers.ts
 Analyst (AI)   -> 6 separate questions, sent in parallel      src/judge.ts
 Strategist     -> fixed thresholds turn answers into actions  src/policy.ts
 Risk Officer   -> hard limits, no model gets a vote           src/risk.ts
 Approval       -> Telegram YES/NO on buys (switchable)        src/telegram.ts
-Trader         -> Uniswap v3 swap, paper or live              src/executor.ts
+Trader         -> best pool route, simulated, then swapped    src/executor.ts
 Journal        -> every decision + reason to journal.jsonl    src/state.ts
 ```
 
 ## What the bot can and can't do
 
-**It can:** buy and sell the whitelisted pair (WETH/USDC on Base, WBNB/USDT on BNB) on Uniswap v3 from its own wallet, and approve the router for the exact trade amount only.
+**It can:** buy and sell the coins in `ASSETS` against USDT from its own wallet, one coin at a time, and approve the router for the exact trade amount only.
+
+**Coins:** on BNB Chain, everything except BNB is a **Binance-Peg** token: issued by Binance and backed 1:1 by coins Binance holds. They track the real price, but you're trusting Binance's reserves. **XLM is not included**: its Binance-Peg token trades only a few thousand dollars a day, and lookalike "XLM" tokens on BNB Chain are a scam risk.
+
+**Extra checks:** at startup each coin's token contract is read on-chain and any mismatch disables that coin. Every live swap is simulated first, and nothing is sent if the simulation fails. The bot finds the best PancakeSwap route (direct, or via WBNB) and refreshes it every 10 minutes.
 
 **It can't:** send funds to any other address (every swap pays back to itself, and there is no transfer function in the code), change its own limits, or touch your main wallet.
 
@@ -44,8 +48,8 @@ Telegram commands: `/status`, `/stop` (pause new buys), `/resume`, `/clearhalt` 
 
 ### 1. Bot wallet (MetaMask)
 1. In MetaMask, **create a new account** just for the bot. Never use your main account.
-2. Add the Base network.
-3. Fund it with a small amount of USDC, plus about $5 of ETH on Base for gas.
+2. Add the BNB Smart Chain network.
+3. Fund it with a small amount of **USDT (BEP20)**, plus about $5 of **BNB** for gas.
 4. Live mode only: Account details → Show private key. This goes into Railway as `BOT_PRIVATE_KEY`. Never paste it anywhere else.
 
 ### 2. Telegram
@@ -57,7 +61,7 @@ Create one at console.anthropic.com → `ANTHROPIC_API_KEY`. Set a monthly spend
 
 ### 4. Railway
 1. New Project → Deploy from GitHub repo → pick this **private** repo.
-2. Variables: add everything from `.env.example`. Start with `TRADING_MODE=paper` and `APPROVAL_MODE=telegram`.
+2. Variables: add everything from `.env.example`. Start with `CHAIN=bnb`, `TRADING_MODE=paper` and `APPROVAL_MODE=telegram`.
 3. Add a **Volume** mounted at `/data` (keeps the journal and P&L across restarts).
 4. Railway runs `npm run build` and then `npm start`. Watch the logs; you should get a "Bot started" message in Telegram.
 

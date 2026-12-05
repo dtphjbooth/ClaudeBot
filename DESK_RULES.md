@@ -2,7 +2,8 @@
 
 The AI analyst reads this before every decision. It shapes judgment only: every hard limit is enforced in code and cannot be changed from here.
 
-- MARKET: spot crypto, one pair, long or flat. No leverage, no shorting.
+- MARKET: spot crypto on BNB Chain: BNB, ETH, BTC, SOL, XRP, ADA, DOGE against USDT. Long or flat, one coin at a time. No leverage, no shorting.
+- COINS DIFFER: judge each coin against its own normal volatility. A 1% move means more for BTC than for DOGE.
 - STYLE: short-term trend following. Enter when a trend is starting with real participation; get out when it stalls.
 - GOOD SETUP: price breaking a recent range, volume clearly above normal, EMAs stacked in the trend's direction, momentum building without being stretched (RSI under ~75).
 - BAD SETUP: thin volume, choppy sideways action, a single spike with no follow-through, extreme volatility, a move that is already extended.

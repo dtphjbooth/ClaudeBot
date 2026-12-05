@@ -27,19 +27,22 @@ function readJsonl(file: string): any[] {
 
 export function calibrationReport(journalFile: string, pricesFile: string, horizonMin: number): string {
   const decisions = readJsonl(journalFile).filter((e) => e.event === "decision" && e.verdict && e.snapshot);
-  const marks = readJsonl(pricesFile) as { t: number; p: number }[];
+  // Each mark is { t, p: { ETH: 3000, BTC: 90000, ... } } (older single-coin marks have p as a number)
+  const marks = readJsonl(pricesFile) as { t: number; p: number | Record<string, number> }[];
   if (!decisions.length || !marks.length) return "Not enough data yet. The report needs logged AI answers plus prices after them.";
 
-  const priceAt = (t: number) => {
+  const priceAt = (t: number, asset?: string) => {
     const m = marks.find((x) => x.t >= t);
-    return m && m.t - t < 3 * 60_000 ? m.p : null; // must be within 3 minutes of the target time
+    if (!m || m.t - t >= 3 * 60_000) return null; // must be within 3 minutes of the target time
+    if (typeof m.p === "number") return m.p;
+    return asset && typeof m.p[asset] === "number" ? m.p[asset] : null;
   };
 
   const qs: Record<string, Row[]> = { buying_pressure_building: [], trend_exhausted: [], buy_action: [], sell_action: [] };
   for (const d of decisions) {
     const t0 = Date.parse(d.time);
     const p0: number = d.snapshot.price;
-    const p1 = priceAt(t0 + horizonMin * 60_000);
+    const p1 = priceAt(t0 + horizonMin * 60_000, d.asset);
     if (p1 === null) continue;
     const ret = (p1 - p0) / p0;
     const v = d.verdict;

@@ -1,5 +1,7 @@
-// CHIEF OF STAFF: runs the loop. Code watches -> triggers -> AI judges -> policy -> risk -> (approval) -> execute -> journal.
-import { loadConfig } from "./config.js";
+// CHIEF OF STAFF: runs the loop.
+// Every POLL_SEC: code scans every coin -> triggers -> best candidate goes to the AI -> policy -> risk -> (approval) -> execute -> journal.
+// One position at a time across all coins (Kiyoro): while holding, the scan for new buys doesn't run.
+import { loadConfig, type Asset } from "./config.js";
 import { fetchCandles, buildSnapshot, type Snapshot } from "./market.js";
 import { checkTriggers, type Trigger } from "./triggers.js";
 import { Judge, type Verdict } from "./judge.js";
@@ -19,9 +21,13 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 if (cfg.modelPin) s().pinnedModel = cfg.modelPin;
 
-let aiFailures = 0; // consecutive failed AI calls
-let tickErrors = 0; // consecutive loop errors
-let lastPrice = 0; // last good market price, used if the feed dies
+let activeAssets: Asset[] = cfg.assets; // narrowed at startup by the on-chain token check
+let aiFailures = 0;
+let tickErrors = 0;
+const lastPrice: Record<string, number> = {};
+let nativeUsd = 0;
+
+const assetByName = (n: string) => cfg.chain.assets[n];
 
 async function halt(reason: string) {
   if (s().haltedReason) return;
@@ -49,22 +55,25 @@ const tg = new Telegram(cfg, async (cmd) => {
       store.save();
       return "Halt cleared.";
     case "/repin":
-      // Accept a new model version (after you've reviewed the calibration report)
       s().pinnedModel = null;
       store.save();
       return "Model pin cleared. The next version that answers becomes the new pin. Send /clearhalt if buying was halted.";
     case "/calibration":
       return calibrationReport(store.journalPath, store.pricesFile, cfg.calibrationHorizonMin);
     case "/status": {
-      const b = await exec.balances(s()).catch(() => null);
       const st = s();
+      const pos = st.position;
+      const b = pos ? await exec.balances(st, assetByName(pos.asset)).catch(() => null) : await exec.balances(st, activeAssets[0]).catch(() => null);
+      const prices = activeAssets.map((a) => `${a.name} $${lastPrice[a.name]?.toPrecision(5) ?? "?"}`).join(" | ");
       return [
-        `Mode: ${cfg.mode} | Chain: ${cfg.chain.name} | Approval: ${cfg.approvalMode}`,
-        `Position: ${st.position ? `${st.position.baseAmount.toFixed(5)} ${cfg.chain.base.symbol} @ $${st.position.entryPrice.toFixed(2)}` : "flat"}`,
-        b ? `Balances: ${b.quote.toFixed(2)} ${cfg.chain.quote.symbol}, ${b.base.toFixed(5)} ${cfg.chain.base.symbol}` : "Balances: unavailable",
+        `Mode: ${cfg.mode} | ${cfg.chain.name} (${cfg.chain.dexName}) | Approval: ${cfg.approvalMode}`,
+        `Coins: ${activeAssets.map((a) => a.name).join(", ")}`,
+        `Position: ${pos ? `${pos.baseAmount.toPrecision(6)} ${pos.asset} @ $${pos.entryPrice.toPrecision(6)} (now $${lastPrice[pos.asset]?.toPrecision(6) ?? "?"})` : "flat"}`,
+        b ? `Cash: ${b.quote.toFixed(2)} ${cfg.chain.quote.symbol}` : "Cash: unavailable",
         `Today: P&L $${st.realizedPnlTodayUsd.toFixed(2)}, ${st.tradesToday} trades`,
         `Paused: ${st.paused} | Halted: ${st.haltedReason ?? "no"} | Kill switch: ${cfg.killSwitch}`,
         `Model pin: ${st.pinnedModel ?? "not set yet"}`,
+        prices,
       ].join("\n");
     }
     default:
@@ -83,37 +92,42 @@ function closePosition(fill: { quoteDelta: number; gasUsd: number }) {
   return { pnl, halted };
 }
 
-async function trade(side: "buy" | "sell", snap: Snapshot, why: string, protective: boolean, verdict?: Verdict) {
+async function trade(asset: Asset, side: "buy" | "sell", snap: Snapshot, why: string, protective: boolean, verdict?: Verdict) {
   const st = s();
-  const bal = await exec.balances(st);
+  const bal = await exec.balances(st, asset);
   const amountIn =
     side === "buy" ? Math.min(cfg.maxTradeUsd, cfg.maxPositionUsd, bal.quote * 0.98) : Math.min(st.position?.baseAmount ?? bal.base, bal.base);
   if (amountIn <= 0) {
-    store.journal({ event: "skip", side, why: "nothing to trade" });
+    store.journal({ event: "skip", asset: asset.name, side, why: "nothing to trade" });
     return;
   }
 
-  const q = await exec.quote(side, amountIn, snap.price);
-  const risk = checkRisk({ side, usdValue: q.usdValue, quotedPrice: q.price, gasUsd: q.gasUsd, isProtectiveExit: protective }, st, snap, cfg);
-  store.journal({ event: "risk_check", side, usd: q.usdValue, quotedPrice: q.price, gasUsd: q.gasUsd, result: risk });
+  const q = await exec.quote(asset, side, amountIn, nativeUsd);
+  const risk = checkRisk(
+    { side, usdValue: q.usdValue, quotedPrice: q.price, gasUsd: q.gasUsd, feePct: q.feePct, isProtectiveExit: protective },
+    st,
+    snap,
+    cfg,
+  );
+  store.journal({ event: "risk_check", asset: asset.name, side, usd: q.usdValue, quotedPrice: q.price, gasUsd: q.gasUsd, route: q.route.label, result: risk });
   if (!risk.ok) return;
 
   // Approval gate: buys wait for you when APPROVAL_MODE=telegram. Sells never wait, they reduce risk.
   if (side === "buy" && cfg.approvalMode === "telegram") {
     const msg = [
-      `🟢 BUY ${cfg.chain.base.symbol} (${cfg.mode.toUpperCase()})`,
-      `Size: $${q.usdValue.toFixed(2)} at ~$${q.price.toFixed(2)}`,
+      `🟢 BUY ${asset.name} (${cfg.mode.toUpperCase()})`,
+      `Size: $${q.usdValue.toFixed(2)} at ~$${q.price.toPrecision(6)}`,
       `Stop: -${cfg.stopLossPct}% | Target: +${cfg.takeProfitPct}% | Gas: ~$${q.gasUsd.toFixed(3)}`,
+      `Route: ${q.route.label}`,
       `Why: ${why}`,
       verdict ? `AI: ${verdict.reasons.action ?? ""} (confidence ${verdict.action_confidence})` : "",
     ].join("\n");
     const yes = await tg.requestApproval(msg);
-    store.journal({ event: "approval", side, approved: yes });
+    store.journal({ event: "approval", asset: asset.name, side, approved: yes });
     if (!yes) return;
-    // Re-quote after waiting so we never trade on a stale price
-    const fresh = await exec.quote(side, amountIn, snap.price);
+    const fresh = await exec.quote(asset, side, amountIn, nativeUsd);
     if (Math.abs(fresh.price - q.price) / q.price > 0.005) {
-      store.journal({ event: "skip", side, why: "price moved >0.5% during approval, not chasing" });
+      store.journal({ event: "skip", asset: asset.name, side, why: "price moved >0.5% during approval, not chasing" });
       await tg.send("Price moved more than 0.5% while waiting, trade skipped.");
       return;
     }
@@ -124,6 +138,7 @@ async function trade(side: "buy" | "sell", snap: Snapshot, why: string, protecti
 
   if (side === "buy") {
     st.position = {
+      asset: asset.name,
       entryPrice: fill.price,
       peakPrice: fill.price,
       baseAmount: fill.baseDelta,
@@ -133,43 +148,42 @@ async function trade(side: "buy" | "sell", snap: Snapshot, why: string, protecti
     st.lastTradeAt = Date.now();
     st.tradesToday += 1;
     store.save();
-    store.journal({ event: "fill", side, ...fill, why });
-    await tg.send(`✅ Bought ${fill.baseDelta.toFixed(5)} ${cfg.chain.base.symbol} @ $${fill.price.toFixed(2)} (${cfg.mode})${fill.txHash ? `\ntx: ${fill.txHash}` : ""}`);
+    store.journal({ event: "fill", asset: asset.name, side, ...fill, why });
+    await tg.send(`✅ Bought ${fill.baseDelta.toPrecision(6)} ${asset.name} @ $${fill.price.toPrecision(6)} (${cfg.mode})${fill.txHash ? `\ntx: ${fill.txHash}` : ""}`);
   } else {
     const { pnl, halted } = closePosition(fill);
-    store.journal({ event: "fill", side, ...fill, pnlUsd: pnl, why });
-    await tg.send(`🔴 Sold @ $${fill.price.toFixed(2)} (${cfg.mode}) | P&L $${pnl.toFixed(2)}\nWhy: ${why}${fill.txHash ? `\ntx: ${fill.txHash}` : ""}`);
+    store.journal({ event: "fill", asset: asset.name, side, ...fill, pnlUsd: pnl, why });
+    await tg.send(`🔴 Sold ${asset.name} @ $${fill.price.toPrecision(6)} (${cfg.mode}) | P&L $${pnl.toFixed(2)}\nWhy: ${why}${fill.txHash ? `\ntx: ${fill.txHash}` : ""}`);
     if (halted) await tg.send(`🛑 Buying halted: ${halted}. Send /clearhalt to resume.`);
   }
 }
 
-// Kiyoro: "If the data stops coming, retry twice and close anyway. A position you can't measure is a position you don't hold."
-// Sells using the on-chain quote alone, since the market feed is unavailable.
+// Kiyoro: "If the data stops coming, retry twice and close anyway." Sells on the on-chain quote alone.
 async function emergencyExit(reason: string) {
   const st = s();
   if (!st.position || cfg.killSwitch) return;
+  const asset = assetByName(st.position.asset);
   try {
-    const bal = await exec.balances(st);
+    const bal = await exec.balances(st, asset);
     const amount = Math.min(st.position.baseAmount, bal.base);
     if (amount <= 0) return;
-    const q = await exec.quote("sell", amount, lastPrice || st.position.entryPrice);
-    if (q.gasUsd > cfg.maxGasUsd * 3) throw new Error(`gas too high even for an emergency ($${q.gasUsd.toFixed(2)})`);
+    const q = await exec.quote(asset, "sell", amount, nativeUsd || 1);
+    if (nativeUsd && q.gasUsd > cfg.maxGasUsd * 3) throw new Error(`gas too high even for an emergency ($${q.gasUsd.toFixed(2)})`);
     const fill = await exec.execute(q, st);
     const { pnl } = closePosition(fill);
-    store.journal({ event: "fill", side: "sell", ...fill, pnlUsd: pnl, why: `emergency exit: ${reason}` });
-    await tg.send(`🚨 Emergency sell @ $${fill.price.toFixed(2)}: ${reason}. P&L $${pnl.toFixed(2)}`);
+    store.journal({ event: "fill", asset: asset.name, side: "sell", ...fill, pnlUsd: pnl, why: `emergency exit: ${reason}` });
+    await tg.send(`🚨 Emergency sell of ${asset.name} @ $${fill.price.toPrecision(6)}: ${reason}. P&L $${pnl.toFixed(2)}`);
   } catch (e) {
     store.journal({ event: "error", where: "emergency_exit", error: (e as Error).message });
     await tg.send(`🚨 Emergency sell FAILED: ${(e as Error).message}. Check the position in MetaMask now.`);
   }
 }
 
-async function getSnapshot(): Promise<Snapshot> {
+async function getSnapshot(feedSymbol: string): Promise<Snapshot> {
   let lastErr: Error | null = null;
   for (let attempt = 0; attempt < 3; attempt++) {
-    // first try + 2 retries
     try {
-      return buildSnapshot(cfg.chain.priceFeedSymbol, await fetchCandles(cfg.chain.priceFeedSymbol, cfg.candleInterval));
+      return buildSnapshot(feedSymbol, await fetchCandles(feedSymbol, cfg.candleInterval));
     } catch (e) {
       lastErr = e as Error;
       if (attempt < 2) await sleep(3000);
@@ -178,84 +192,132 @@ async function getSnapshot(): Promise<Snapshot> {
   throw lastErr!;
 }
 
+// Ask the AI, enforce the version pin and count failures. Returns a verdict or null.
+async function askJudge(asset: Asset, snap: Snapshot, holding: boolean, reason: string): Promise<{ verdict: Verdict | null; model?: string }> {
+  const st = s();
+  st.lastAiCallAt[asset.name] = Date.now();
+  const r = await judge.ask(snap, holding, `${asset.name}: ${reason}`);
+  if (!r.ok) {
+    aiFailures++;
+    store.journal({ event: "ai_error", asset: asset.name, error: r.error, malformed: r.malformed, consecutive: aiFailures });
+    if (aiFailures >= cfg.maxAiFailures) await halt(`${aiFailures} AI failures in a row (${r.error})`);
+    return { verdict: null };
+  }
+  aiFailures = 0;
+  if (!st.pinnedModel) {
+    st.pinnedModel = r.model;
+    store.save();
+    await tg.send(`📌 Model pinned to ${r.model}`);
+  }
+  if (r.model !== st.pinnedModel) {
+    store.journal({ event: "model_mismatch", expected: st.pinnedModel, got: r.model });
+    await halt(`a different model version answered (${r.model}, pinned ${st.pinnedModel}). Review /calibration, then /repin`);
+    return { verdict: null };
+  }
+  return { verdict: r.verdict, model: r.model };
+}
+
 async function tick() {
   store.rollDay();
   const st = s();
   if (cfg.killSwitch) return;
 
-  let snap: Snapshot;
-  try {
-    snap = await getSnapshot();
-  } catch (e) {
-    const msg = (e as Error).message;
-    store.journal({ event: "data_error", error: msg });
-    await halt(`market data stopped updating (${msg})`);
-    if (st.position) await emergencyExit("market data stopped after 2 retries");
+  // 1. Scout: snapshots for every coin (plus the gas coin), in parallel
+  const feeds = new Set(activeAssets.map((a) => a.feedSymbol));
+  feeds.add(cfg.chain.nativeFeedSymbol);
+  const feedList = [...feeds];
+  const results = await Promise.allSettled(feedList.map((f) => getSnapshot(f)));
+  const snapByFeed: Record<string, Snapshot> = {};
+  results.forEach((r, i) => {
+    if (r.status === "fulfilled") snapByFeed[feedList[i]] = r.value;
+    else store.journal({ event: "data_error", feed: feedList[i], error: (r.reason as Error).message });
+  });
+  if (snapByFeed[cfg.chain.nativeFeedSymbol]) nativeUsd = snapByFeed[cfg.chain.nativeFeedSymbol].price;
+  for (const a of activeAssets) if (snapByFeed[a.feedSymbol]) lastPrice[a.name] = snapByFeed[a.feedSymbol].price;
+
+  // 2. Holding: manage that one position only
+  if (st.position) {
+    const asset = assetByName(st.position.asset);
+    const snap = snapByFeed[asset.feedSymbol];
+    if (!snap) {
+      await halt(`market data for ${asset.name} stopped updating`);
+      await emergencyExit(`${asset.name} market data stopped after 2 retries`);
+      return;
+    }
+    clearDataHalt();
+    store.mark(lastPrice);
+    if (snap.price > st.position.peakPrice) {
+      st.position.peakPrice = snap.price;
+      store.save();
+    }
+    const trigger = checkTriggers(snap, st.position, cfg);
+    if (trigger.kind === "none") return;
+    let verdict: Verdict | null = null;
+    let model: string | undefined;
+    if (trigger.kind === "exit_candidate") ({ verdict, model } = await askJudge(asset, snap, true, trigger.reason));
+    const decision = decide(trigger, verdict, cfg);
+    store.journal({ event: "decision", asset: asset.name, trigger, snapshot: snap, verdict, model, decision });
+    if (decision.action === "sell") await trade(asset, "sell", snap, decision.why, true, verdict ?? undefined);
     return;
   }
-  // Fresh data again: clear a data halt automatically
+
+  // 3. Flat: scan every coin for a trend starting
+  const available = activeAssets.filter((a) => snapByFeed[a.feedSymbol]);
+  if (!available.length) {
+    await halt("market data stopped updating for every coin");
+    return;
+  }
+  clearDataHalt();
+  store.mark(lastPrice);
+  if (st.paused || st.haltedReason) return;
+
+  const candidates: { asset: Asset; snap: Snapshot; trigger: Trigger; score: number }[] = [];
+  for (const asset of available) {
+    const snap = snapByFeed[asset.feedSymbol];
+    const trigger = checkTriggers(snap, null, cfg);
+    if (trigger.kind !== "entry_candidate") continue;
+    if (Date.now() - (st.lastAiCallAt[asset.name] ?? 0) < cfg.aiCooldownSec * 1000) continue; // asked recently
+    // Rank in code: volume surge plus momentum relative to the coin's own volatility
+    const score = snap.volume_vs_20bar_avg + Math.max(0, snap.return_15bars_pct) / Math.max(snap.atr_14_pct, 0.01);
+    candidates.push({ asset, snap, trigger, score });
+  }
+  if (!candidates.length) return;
+  candidates.sort((a, b) => b.score - a.score);
+  const best = candidates[0]; // only the strongest signal costs an AI call this tick
+  store.journal({ event: "candidates", ranked: candidates.map((c) => ({ asset: c.asset.name, score: +c.score.toFixed(2), why: c.trigger.reason })) });
+
+  const { verdict, model } = await askJudge(best.asset, best.snap, false, best.trigger.reason);
+  const decision = decide(best.trigger, verdict, cfg);
+  store.journal({ event: "decision", asset: best.asset.name, trigger: best.trigger, snapshot: best.snap, verdict, model, decision });
+  if (decision.action === "buy") await trade(best.asset, "buy", best.snap, decision.why, false, verdict ?? undefined);
+}
+
+function clearDataHalt() {
+  const st = s();
   if (st.haltedReason?.startsWith("market data")) {
     st.haltedReason = null;
     store.save();
-    await tg.send("✅ Market data is back. Buying re-enabled.");
+    void tg.send("✅ Market data is back. Buying re-enabled.");
   }
-  lastPrice = snap.price;
-  store.mark(snap.price);
-
-  if (st.position && snap.price > st.position.peakPrice) {
-    st.position.peakPrice = snap.price;
-    store.save();
-  }
-
-  const trigger: Trigger = checkTriggers(snap, st.position, cfg);
-  if (trigger.kind === "none") return;
-
-  let verdict: Verdict | null = null;
-  let model: string | undefined;
-  if (trigger.kind === "entry_candidate" || trigger.kind === "exit_candidate") {
-    // Exits always get asked. Buys are rate-limited and skipped while paused or halted.
-    const isEntry = trigger.kind === "entry_candidate";
-    if (isEntry && (Date.now() - st.lastAiCallAt < cfg.aiCooldownSec * 1000 || st.paused || st.haltedReason)) return;
-    st.lastAiCallAt = Date.now();
-
-    const r = await judge.ask(snap, Boolean(st.position), trigger.reason);
-    if (r.ok) {
-      aiFailures = 0;
-      // Version pin: thresholds were tuned on one exact model version
-      if (!st.pinnedModel) {
-        st.pinnedModel = r.model;
-        store.save();
-        await tg.send(`📌 Model pinned to ${r.model}`);
-      }
-      if (r.model !== st.pinnedModel) {
-        store.journal({ event: "model_mismatch", expected: st.pinnedModel, got: r.model });
-        await halt(`a different model version answered (${r.model}, pinned ${st.pinnedModel}). Review /calibration, then /repin`);
-        // Unpinned answers are not trusted: treated as no answer
-      } else {
-        verdict = r.verdict;
-        model = r.model;
-      }
-    } else {
-      aiFailures++;
-      store.journal({ event: "ai_error", error: r.error, malformed: r.malformed, consecutive: aiFailures });
-      if (aiFailures >= cfg.maxAiFailures) await halt(`${aiFailures} AI failures in a row (${r.error})`);
-    }
-  }
-
-  const decision = decide(trigger, verdict, cfg);
-  store.journal({ event: "decision", trigger, snapshot: snap, verdict, model, decision });
-
-  if (decision.action === "hold") return;
-  await trade(decision.action, snap, decision.why, decision.action === "sell", verdict ?? undefined);
 }
 
 async function main() {
-  console.log(
-    `AI trader starting | mode=${cfg.mode} chain=${cfg.chain.name} pair=${cfg.chain.base.symbol}/${cfg.chain.quote.symbol} approval=${cfg.approvalMode} tokens=${cfg.tokenMode}`,
-  );
+  console.log(`AI trader starting | mode=${cfg.mode} chain=${cfg.chain.name} dex=${cfg.chain.dexName} approval=${cfg.approvalMode} coins=${cfg.assets.map((a) => a.name).join(",")}`);
   if (cfg.mode === "live") console.log(`Bot wallet: ${exec.address}`);
   tg.startPolling();
-  await tg.send(`🤖 Bot started (${cfg.mode}, ${cfg.chain.name}, approval ${cfg.approvalMode}). Send /status any time.`);
+
+  // Check every coin's token contract on-chain before trading anything
+  const { ok, problems } = await exec.verifyAssets(cfg.assets);
+  activeAssets = ok;
+  if (problems.length) {
+    console.error("Token check problems:", problems);
+    await tg.send(`⚠️ Token check disabled some coins:\n${problems.join("\n")}`);
+  }
+  if (!activeAssets.length) throw new Error("No coins passed the on-chain token check");
+
+  await tg.send(
+    `🤖 Bot started (${cfg.mode}, ${cfg.chain.name}, approval ${cfg.approvalMode}).\nCoins: ${activeAssets.map((a) => a.name).join(", ")}\nSend /status any time.`,
+  );
 
   let busy = false;
   const run = async () => {

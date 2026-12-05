@@ -38,8 +38,8 @@ const flat = series([...calm, 3000.5], 1);
 
 const st = (): BotState => ({
   position: null, day: new Date().toISOString().slice(0, 10), realizedPnlTodayUsd: 0, tradesToday: 0,
-  consecutiveLosses: 0, lastTradeAt: 0, lastAiCallAt: 0, haltedReason: null, paused: false,
-  paper: { quoteBalance: 500, baseBalance: 0 },
+  consecutiveLosses: 0, lastTradeAt: 0, lastAiCallAt: {}, haltedReason: null, paused: false,
+  paper: { quoteBalance: 500, holdings: {} }, pinnedModel: null,
 });
 const goodBuy: Verdict = { regime: "trending_up", buying_pressure_building: 0.8, setup_score: 3, trend_exhausted: 0.2, action: "buy", action_confidence: 0.8, data_problem: 0.05, reasons: {} };
 
@@ -50,7 +50,7 @@ t("quiet market triggers nothing", () => {
   assert.equal(checkTriggers(buildSnapshot("X", flat), null, cfg).kind, "none");
 });
 t("stop loss is a hard exit with no AI vote", () => {
-  const pos = { entryPrice: 3100, peakPrice: 3100, baseAmount: 0.01, costUsd: 31, openedAt: "" };
+  const pos = { asset: "ETH", entryPrice: 3100, peakPrice: 3100, baseAmount: 0.01, costUsd: 31, openedAt: "" };
   const trig = checkTriggers(buildSnapshot("X", flat), pos, cfg);
   assert.equal(trig.kind, "hard_exit");
   assert.equal(decide(trig, null, cfg).action, "sell");
@@ -70,12 +70,12 @@ t("AI down on an exit signal flattens to safety", () => {
 });
 
 const snap = buildSnapshot("X", breakout);
-const prop = { side: "buy" as const, usdValue: 50, quotedPrice: snap.price, gasUsd: 0.02, isProtectiveExit: false };
+const prop = { side: "buy" as const, usdValue: 50, quotedPrice: snap.price, gasUsd: 0.02, feePct: 0.05, isProtectiveExit: false };
 t("normal trade passes risk", () => assert.deepEqual(checkRisk(prop, st(), snap, cfg), { ok: true }));
 t("trade above MAX_TRADE_USD is vetoed", () => assert.equal(checkRisk({ ...prop, usdValue: 80 }, st(), snap, cfg).ok, false));
 t("on-chain price far from feed is vetoed", () => assert.equal(checkRisk({ ...prop, quotedPrice: snap.price * 1.02 }, st(), snap, cfg).ok, false));
 t("second position is vetoed", () => {
-  const s = st(); s.position = { entryPrice: 1, peakPrice: 1, baseAmount: 1, costUsd: 1, openedAt: "" };
+  const s = st(); s.position = { asset: "ETH", entryPrice: 1, peakPrice: 1, baseAmount: 1, costUsd: 1, openedAt: "" };
   assert.equal(checkRisk(prop, s, snap, cfg).ok, false);
 });
 t("daily loss limit halts entries but exits still allowed", () => {
@@ -95,6 +95,16 @@ t("pause blocks entries but not protective exits", () => {
   assert.equal(checkRisk(prop, s, snap, cfg).ok, false);
   assert.equal(checkRisk({ ...prop, side: "sell", isProtectiveExit: true }, s, snap, cfg).ok, true);
 });
+t("route fees count in the economics check", () => {
+  assert.equal(checkRisk({ ...prop, feePct: 0.5 }, st(), snap, cfg).ok, true); // two 0.25% hops: fine vs a 4% target
+  assert.equal(checkRisk({ ...prop, feePct: 1.0 }, st(), snap, cfg).ok, false); // a 1% pool: too costly
+});
+t("all 7 coins load on BNB Chain; XLM is refused", () => {
+  assert.deepEqual(cfg.assets.map((a) => a.name), ["BNB", "ETH", "BTC", "SOL", "XRP", "ADA", "DOGE"]);
+  process.env.ASSETS = "ETH,XLM";
+  assert.throws(() => loadConfig(), /XLM/);
+  delete process.env.ASSETS;
+});
 t("expensive gas kills small trades on economics", () => {
   assert.equal(checkRisk({ ...prop, gasUsd: 0.9 }, st(), snap, cfg).ok, false);
 });
@@ -108,9 +118,9 @@ t("calibration report buckets answers and scores them", () => {
   for (let i = 0; i < 20; i++) {
     const t = t0 + i * 3_600_000;
     const up = i % 5 !== 0; // 80% of the time price rises
-    j.push(JSON.stringify({ time: new Date(t).toISOString(), event: "decision", snapshot: { price: 100 },
+    j.push(JSON.stringify({ time: new Date(t).toISOString(), event: "decision", asset: "SOL", snapshot: { price: 100 },
       verdict: { buying_pressure_building: 0.8, trend_exhausted: 0.2, action: "buy", action_confidence: 0.8 } }));
-    p.push(JSON.stringify({ t: t + 15 * 60_000, p: up ? 101 : 99 }));
+    p.push(JSON.stringify({ t: t + 15 * 60_000, p: { SOL: up ? 101 : 99, ETH: 5 } }));
   }
   fs.writeFileSync(`${dir}/j.jsonl`, j.join("\n")); fs.writeFileSync(`${dir}/p.jsonl`, p.join("\n"));
   const r = calibrationReport(`${dir}/j.jsonl`, `${dir}/p.jsonl`, 15);
