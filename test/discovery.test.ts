@@ -27,6 +27,11 @@ const specs = [
   { n: 7, sym: "TAXED", age: 10, liq: 120_000, vol: 58_000, buyers: 80, sellers: 60 },
   { n: 8, sym: "WHALE", age: 10, liq: 120_000, vol: 57_000, buyers: 80, sellers: 60 },
   { n: 9, sym: "MINTY", age: 10, liq: 120_000, vol: 56_000, buyers: 80, sellers: 60 },
+  { n: 10, sym: "PUMPED", age: 10, liq: 120_000, vol: 90_000, buyers: 80, sellers: 60, ch: 85 },
+  // Movers lane: established coins (pool older than 30 days)
+  { n: 11, sym: "SLEEPY", age: 2000, liq: 2_000_000, vol: 30_000, h24: 720_000, buyers: 80, sellers: 60, ch: 0.4 },
+  { n: 12, sym: "SPIKER", age: 2000, liq: 2_000_000, vol: 100_000, h24: 720_000, buyers: 120, sellers: 90, ch: 3.1 },
+  { n: 13, sym: "SMALLPROXY", age: 2000, liq: 300_000, vol: 80_000, h24: 400_000, buyers: 80, sellers: 60, ch: 5 },
 ];
 const gtPools = {
   data: specs.map((p) => ({
@@ -37,9 +42,9 @@ const gtPools = {
       quote_token_price_usd: "600",
       reserve_in_usd: String(p.liq),
       pool_created_at: hoursAgo(p.age),
-      volume_usd: { h1: String(p.vol) },
+      volume_usd: { h1: String(p.vol), h24: String((p as any).h24 ?? p.vol * 24) },
       transactions: { h1: { buys: p.buyers * 2, sells: p.sellers * 2, buyers: p.buyers, sellers: p.sellers } },
-      price_change_percentage: { h1: "4.2" },
+      price_change_percentage: { h1: String((p as any).ch ?? 4.2), h24: "6" },
     },
     relationships: { base_token: { data: { id: `bsc_${addr(p.n)}` } }, quote_token: { data: { id: `bsc_${WBNB}` } } },
   })),
@@ -56,11 +61,13 @@ const goplus = (n: number) => {
   if (n === 7) base.sell_tax = "0.12";
   if (n === 8) base.holders = [{ percent: "0.22", is_contract: "0", is_locked: "0" }];
   if (n === 9) base.is_mintable = "1";
+  if (n === 12) Object.assign(base, { is_proxy: "1", is_mintable: "1", holder_count: "20000" }); // bridged token: issuer can upgrade/mint
+  if (n === 13) base.is_proxy = "1";
   return base;
 };
 (globalThis as any).fetch = async (url: string) => {
   const json = (b: unknown) => ({ ok: true, status: 200, json: async () => b });
-  if (url.includes("geckoterminal") && (url.includes("new_pools") || url.includes("trending_pools"))) return json(gtPools);
+  if (url.includes("geckoterminal") && url.includes("/networks/bsc/")) return json(gtPools); // new, trending and top pools
   if (url.includes("gopluslabs")) {
     const a = url.split("contract_addresses=")[1].toLowerCase();
     return json({ code: 1, result: { [a]: goplus(parseInt(a, 16)) } });
@@ -82,9 +89,11 @@ const d = new Discovery({ ...cfg, discoveryMaxChecksPerRefresh: 10 }, fakeExec, 
 await d.refresh(600);
 
 const why = (sym: string) => d.rejections.find((r) => r.token.startsWith(sym))?.reason ?? "(not rejected)";
-assert.deepEqual([...d.watch.values()].map((w) => w.asset.symbol), ["GOOD"]);
-console.log("✓ only the clean coin reaches the watchlist:", [...d.watch.values()][0].asset.name);
-for (const [sym, expect] of [["BABY", /too new/], ["THIN", /liquidity/], ["QUIET", /volume/], ["TRAP", /nobody selling/], ["HONEY", /honeypot/], ["TAXED", /tax too high/], ["WHALE", /one wallet/], ["MINTY", /mint/]] as const) {
+assert.deepEqual([...d.watch.values()].map((w) => w.asset.symbol).sort(), ["GOOD", "SPIKER"]);
+console.log("✓ the clean new coin and the spiking established coin reach the watchlist");
+assert.equal([...d.watch.values()].find((w) => w.asset.symbol === "SPIKER")!.facts.lane, "mover");
+console.log("✓ SPIKER is in the movers lane, allowed despite issuer upgrade/mint rights (big, widely held)");
+for (const [sym, expect] of [["BABY", /too new/], ["THIN", /liquidity/], ["QUIET", /volume/], ["TRAP", /nobody selling/], ["HONEY", /honeypot/], ["TAXED", /tax too high/], ["WHALE", /one wallet/], ["MINTY", /mint/], ["PUMPED", /too late/], ["SLEEPY", /not moving/], ["SMALLPROXY", /upgradeable/]] as const) {
   assert.match(why(sym), expect);
   console.log(`✓ ${sym} rejected: ${why(sym)}`);
 }
@@ -92,7 +101,9 @@ const b = store.state.bench;
 assert.equal(b[addr(6)].until, -1, "honeypot benched forever");
 assert.ok(b[addr(2)].until > Date.now() && b[addr(2)].until < Date.now() + 2 * 3_600_000, "too-new benched ~1h");
 console.log("✓ benched by reason: honeypot forever, too-new for an hour");
-const w = [...d.watch.values()][0];
+assert.ok(b[addr(11)].until < Date.now() + 3_600_000, "quiet established coin re-checked within the hour");
+assert.notEqual(b[addr(13)].until, -1, "established coin's contract flag benched for a day, not forever");
+const w = [...d.watch.values()].find((x) => x.asset.symbol === "GOOD")!;
 assert.equal(w.asset.discovered, true);
 assert.equal(w.asset.feedSymbol, `gt:${addr(1001)}`);
 assert.ok(w.facts.roundTripLossPct! > 0 && w.facts.roundTripLossPct! < 3);

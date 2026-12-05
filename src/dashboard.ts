@@ -213,8 +213,8 @@ function render(d) {
   if (dc.on) {
     $("discNote").textContent = (dc.lastRefreshAt ? "Last refresh " + Math.round((Date.now() - dc.lastRefreshAt) / 60000) + " min ago · " : "") + dc.note;
     $("disc").innerHTML = dc.watching.length
-      ? '<tr><th>Coin</th><th>Liquidity</th><th>Pool age</th><th>Holders</th><th>Top wallet</th><th>Tax</th><th>Round trip</th></tr>' +
-        dc.watching.map((w) => '<tr><td class="nw"><b>' + esc(w.coin) + '</b></td><td class="nw">$' + Math.round(w.facts.liquidityUsd / 1000) + 'k</td><td class="nw">' + w.facts.poolAgeHours.toFixed(1) + 'h</td><td>' + (w.facts.holderCount ?? '?') + '</td><td>' + (w.facts.topHolderPct ?? '?') + '%</td><td class="nw">' + (w.facts.buyTaxPct ?? '?') + ' / ' + (w.facts.sellTaxPct ?? '?') + '%</td><td>−' + (w.facts.roundTripLossPct ?? '?') + '%</td></tr>').join("")
+      ? '<tr><th>Coin</th><th>Lane</th><th>Liquidity</th><th>Pool age</th><th>Holders</th><th>Top wallet</th><th>Tax</th><th>Round trip</th></tr>' +
+        dc.watching.map((w) => '<tr><td class="nw"><b>' + esc(w.coin) + '</b></td><td class="nw">' + (w.facts.lane === 'mover' ? '📈 mover ' + (w.facts.priceChange1hPct > 0 ? '+' : '') + w.facts.priceChange1hPct + '% · ' + w.facts.volumeSpike + 'x vol' : '🆕 new') + '</td><td class="nw">$' + Math.round(w.facts.liquidityUsd / 1000) + 'k</td><td class="nw">' + (w.facts.poolAgeHours < 48 ? w.facts.poolAgeHours.toFixed(1) + 'h' : Math.round(w.facts.poolAgeHours / 24) + 'd') + '</td><td>' + (w.facts.holderCount ?? '?') + '</td><td>' + (w.facts.topHolderPct ?? '?') + '%</td><td class="nw">' + (w.facts.buyTaxPct ?? '?') + ' / ' + (w.facts.sellTaxPct ?? '?') + '%</td><td>−' + (w.facts.roundTripLossPct ?? '?') + '%</td></tr>').join("")
       : '<tr><td class="muted">No coins have passed every check yet. That\'s normal: most new coins fail.</td></tr>';
     $("rej").innerHTML = dc.rejections.length
       ? dc.rejections.map((r) => '<tr><td class="nw">' + time(r.time) + '</td><td class="nw">' + esc(r.token) + '</td><td class="muted">' + esc(r.reason) + '</td></tr>').join("")

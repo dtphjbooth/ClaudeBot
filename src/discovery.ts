@@ -2,8 +2,10 @@
 // before any AI call. Kiyoro's funnel: cheapest checks first, facts in code before judgments,
 // every rejection logged with the check that fired, and rejected coins benched for a time set by the reason.
 //
-//   1. Discover   GeckoTerminal new + trending pools on BNB Chain           (every DISCOVERY_INTERVAL_MIN)
-//   2. Free cut   liquidity, pool age, volume, number of buyers/sellers     (data already in hand)
+//   1. Discover   GeckoTerminal new, trending and top pools on BNB Chain    (every DISCOVERY_INTERVAL_MIN)
+//   2. Free cut   two lanes, using data already in hand:
+//                 NEW coins (3h to 30 days old): liquidity, volume, buyers/sellers
+//                 MOVERS (older coins): bigger liquidity, and must be spiking now (price up or volume surge)
 //   3. Facts      GoPlus contract flags + holders, honeypot.is buy/sell sim (one call each)
 //   4. Pool math  PancakeSwap v3 route exists, price matches, round trip    (on-chain quotes)
 //   5. Watch      survivors get 1-minute candles and go through the normal triggers -> AI (+ rug question) -> risk
@@ -16,12 +18,16 @@ const GT = "https://api.geckoterminal.com/api/v2";
 const FOREVER = -1;
 
 export interface TokenFacts {
+  lane: "new" | "mover"; // a young coin, or an established coin that's spiking
   liquidityUsd: number;
   poolAgeHours: number;
   volume1hUsd: number;
+  volume24hUsd: number;
+  volumeSpike: number; // last hour's volume vs its 24h hourly average (1 = normal)
   buyers1h: number;
   sellers1h: number;
   priceChange1hPct: number;
+  priceChange24hPct: number;
   holderCount: number | null;
   topHolderPct: number | null; // largest wallet (not a contract or locked), % of supply
   top10HolderPct: number | null;
@@ -105,7 +111,11 @@ export class Discovery {
     if (Date.now() - this.lastRefreshAt < this.cfg.discoveryIntervalMin * 60_000) return;
     this.lastRefreshAt = Date.now();
     const pools: PoolInfo[] = [];
-    for (const path of ["/networks/bsc/new_pools?include=base_token,quote_token,dex", "/networks/bsc/trending_pools?include=base_token,quote_token,dex"]) {
+    for (const path of [
+      "/networks/bsc/new_pools?include=base_token,quote_token,dex",
+      "/networks/bsc/trending_pools?include=base_token,quote_token,dex",
+      "/networks/bsc/pools?include=base_token,quote_token,dex", // top pools: where established coins show up
+    ]) {
       try {
         const j = await this.gt(path);
         pools.push(...parsePools(j, (a) => this.known(a)));
@@ -130,29 +140,40 @@ export class Discovery {
       const f = p.facts;
       checked++;
       // Free cut: facts already in hand. Short benches, because these can change.
-      if (f.poolAgeHours < c.discoveryMinPoolAgeHours) this.bench(addr, label, `too new (${f.poolAgeHours.toFixed(1)}h old)`, 1);
-      else if (f.poolAgeHours > c.discoveryMaxPoolAgeDays * 24) this.bench(addr, label, `not new (${Math.round(f.poolAgeHours / 24)} days old)`, 24);
-      else if (f.liquidityUsd < c.discoveryMinLiquidityUsd) this.bench(addr, label, `liquidity $${Math.round(f.liquidityUsd)} < $${c.discoveryMinLiquidityUsd}`, 2);
+      f.lane = f.poolAgeHours > c.discoveryMaxPoolAgeDays * 24 ? "mover" : "new";
+      const minLiq = f.lane === "mover" ? c.discoveryMoverMinLiquidityUsd : c.discoveryMinLiquidityUsd;
+      const spiking = f.priceChange1hPct >= c.discoveryMoverMinChange1hPct || f.volumeSpike >= c.discoveryMoverVolumeSpike;
+      if (f.lane === "new" && f.poolAgeHours < c.discoveryMinPoolAgeHours) this.bench(addr, label, `too new (${f.poolAgeHours.toFixed(1)}h old)`, 1);
+      else if (f.liquidityUsd < minLiq) this.bench(addr, label, `liquidity $${Math.round(f.liquidityUsd)} < $${minLiq}`, 2);
       else if (f.volume1hUsd < c.discoveryMinVolume1hUsd) this.bench(addr, label, `1h volume $${Math.round(f.volume1hUsd)} < $${c.discoveryMinVolume1hUsd}`, 1);
+      else if (f.lane === "mover" && !spiking)
+        this.bench(addr, label, `established coin, not moving (1h ${f.priceChange1hPct}%, volume ${f.volumeSpike}x normal)`, 0.5);
       else if (f.buyers1h >= c.discoveryMinTraders1h && f.buyers1h / Math.max(f.sellers1h, 1) > 8)
         this.bench(addr, label, `almost nobody selling (${f.buyers1h} buyers / ${f.sellers1h} sellers): honeypot pattern`, 24);
       else if (f.buyers1h < c.discoveryMinTraders1h || f.sellers1h < c.discoveryMinTraders1h)
         this.bench(addr, label, `too few traders (1h: ${f.buyers1h} buyers / ${f.sellers1h} sellers)`, 1);
       else if (f.priceChange1hPct < -30) this.bench(addr, label, `crashing (${f.priceChange1hPct}% in 1h)`, 6);
+      else if (f.priceChange1hPct > c.discoveryMaxPump1hPct) this.bench(addr, label, `already pumped ${f.priceChange1hPct}% in 1h: too late to chase`, 3);
       else survivors.push(p);
     }
 
     // ---------- 3 + 4: safety checks for the best few ----------
-    survivors.sort((a, b) => b.facts.volume1hUsd - a.facts.volume1hUsd);
+    // Rank: fresh volume surges and real buying first
+    const rank = (p: PoolInfo) => p.facts.volume1hUsd * Math.max(1, p.facts.volumeSpike) * (1 + Math.max(0, p.facts.priceChange1hPct) / 20);
+    survivors.sort((a, b) => rank(b) - rank(a));
     let added = 0;
     for (const p of survivors.slice(0, c.discoveryMaxChecksPerRefresh)) {
       if (this.watch.size >= c.discoveryMaxWatch) break;
       if (await this.safetyCheck(p, nativeUsd)) added++;
     }
     // Drop watched coins that have been around too long without a trade
-    for (const [k, w] of this.watch) if (Date.now() - w.addedAt > 6 * 3_600_000) this.watch.delete(k);
+    for (const [k, w] of this.watch) {
+      const maxAgeH = w.facts.lane === "mover" ? 2 : 6; // a spike that hasn't triggered within 2h has probably passed
+      if (Date.now() - w.addedAt > maxAgeH * 3_600_000) this.watch.delete(k);
+    }
     this.store.save();
-    this.lastRefreshNote = `${byToken.size} pools seen, ${checked} new checked, ${survivors.length} passed the free cut, ${added} added to watch`;
+    const movers = survivors.filter((p) => p.facts.lane === "mover").length;
+    this.lastRefreshNote = `${byToken.size} coins seen, ${checked} checked, ${survivors.length} passed the free cut (${survivors.length - movers} new, ${movers} movers), ${added} added to watch`;
     this.store.journal({ event: "discovery_refresh", note: this.lastRefreshNote, watching: [...this.watch.values()].map((w) => w.asset.name) });
   }
 
@@ -178,19 +199,26 @@ export class Discovery {
     if (flag("is_honeypot")) return this.bench(addr, label, "honeypot (GoPlus)", FOREVER), false;
     if (flag("cannot_sell_all")) return this.bench(addr, label, "can't sell all tokens", FOREVER), false;
     if (g.is_open_source !== "1") return this.bench(addr, label, "contract source not verified", FOREVER), false;
-    for (const [k, why] of [
-      ["is_proxy", "upgradeable contract (rules can change)"],
-      ["is_mintable", "owner can mint more tokens"],
+    // Established, widely held coins (bridged and big-project tokens) are often upgradeable or mintable by their issuer.
+    // For those, only the features that let an owner trap or rob holders are deal-breakers.
+    const holdersNow = g.holder_count ? Number(g.holder_count) : 0;
+    const established = f.lane === "mover" && f.liquidityUsd >= c.discoveryEstablishedLiquidityUsd && holdersNow >= c.discoveryEstablishedHolders;
+    const alwaysBad = [
       ["owner_change_balance", "owner can change balances"],
       ["hidden_owner", "hidden owner"],
       ["selfdestruct", "can self-destruct"],
-      ["transfer_pausable", "owner can pause transfers"],
-      ["is_blacklisted", "has a blacklist"],
       ["slippage_modifiable", "owner can change the tax"],
       ["can_take_back_ownership", "ownership can be taken back"],
       ["trading_cooldown", "trading cooldown"],
-    ] as const) {
-      if (flag(k)) return this.bench(addr, label, why, FOREVER), false;
+    ] as const;
+    const badIfSmall = [
+      ["is_proxy", "upgradeable contract (rules can change)"],
+      ["is_mintable", "owner can mint more tokens"],
+      ["transfer_pausable", "owner can pause transfers"],
+      ["is_blacklisted", "has a blacklist"],
+    ] as const;
+    for (const [k, why] of [...alwaysBad, ...(established ? [] : badIfSmall)]) {
+      if (flag(k)) return this.bench(addr, label, why, f.lane === "mover" ? 24 : FOREVER), false;
     }
     const buyTax = g.buy_tax === "" || g.buy_tax == null ? null : Number(g.buy_tax) * 100;
     const sellTax = g.sell_tax === "" || g.sell_tax == null ? null : Number(g.sell_tax) * 100;
@@ -305,10 +333,14 @@ export function parsePools(j: any, isKnown: (addr: string) => boolean): PoolInfo
       facts: {
         liquidityUsd: Number(a.reserve_in_usd) || 0,
         poolAgeHours: Number.isFinite(created) ? (Date.now() - created) / 3_600_000 : 0,
+        lane: "new",
         volume1hUsd: Number(a.volume_usd?.h1) || 0,
+        volume24hUsd: Number(a.volume_usd?.h24) || 0,
+        volumeSpike: +((Number(a.volume_usd?.h1) || 0) / Math.max((Number(a.volume_usd?.h24) || 0) / 24, 1)).toFixed(2),
         buyers1h: Number(a.transactions?.h1?.buyers) || 0,
         sellers1h: Number(a.transactions?.h1?.sellers) || 0,
         priceChange1hPct: Number(a.price_change_percentage?.h1) || 0,
+        priceChange24hPct: Number(a.price_change_percentage?.h24) || 0,
         holderCount: null,
         topHolderPct: null,
         top10HolderPct: null,

@@ -29,9 +29,9 @@ Journal        -> every decision + reason to journal.jsonl    src/state.ts
 
 Finds new coins on BNB Chain that aren't on the fixed list. Most new coins are scams, so every candidate has to survive a funnel before Claude is even asked:
 
-1. **Discover:** GeckoTerminal's new and trending BNB Chain pools, every 5 minutes.
-2. **Free cut:** pool at least 3 hours old (and under 30 days), $50k+ liquidity, $20k+ volume in the last hour, 30+ buyers *and* sellers, not crashing, and no "everyone buys, nobody sells" honeypot pattern.
-3. **Contract facts (GoPlus):** verified source; not upgradeable; no minting, balance changes, hidden owner, self-destruct, pausing, blacklist, changeable tax or cooldown; buy/sell tax ≤ 5%; 300+ holders; no wallet over 10%, top wallets under 40%.
+1. **Discover:** GeckoTerminal's new, trending and top BNB Chain pools, every 5 minutes. Two lanes: **new coins** (pools 3 hours to 30 days old) and **movers** (established coins that are spiking now: up 2%+ in the last hour, or trading at 2x+ their normal volume, with $250k+ liquidity). Coins already up 40%+ in an hour are skipped as too late to chase.
+2. **Free cut:** new coins at least 3 hours old with $50k+ liquidity (movers $250k+), $20k+ volume in the last hour, 30+ buyers *and* sellers, not crashing, and no "everyone buys, nobody sells" honeypot pattern.
+3. **Contract facts (GoPlus):** verified source; not upgradeable (big, widely held established coins may be upgradeable or mintable by their issuer, as bridged tokens often are); no minting, balance changes, hidden owner, self-destruct, pausing, blacklist, changeable tax or cooldown; buy/sell tax ≤ 5%; 300+ holders; no wallet over 10%, top wallets under 40%.
 4. **Sell simulation (honeypot.is):** rejects honeypots and high-risk results.
 5. **Pool math:** a PancakeSwap v3 route must exist, match the market price within 5%, and lose under 3% on an instant buy-then-sell.
 6. **Watch:** survivors get 1-minute candles and the normal *trend* triggers (no dip-buying unknown coins). Claude gets an extra question: the probability that it's a scam or about to collapse. Above 30% means no buy.

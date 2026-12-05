@@ -171,7 +171,8 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
 function discoveryFactsLine(asset: Asset) {
   const f = discovery?.factsFor(asset.name);
   if (!f) return "";
-  return `Liquidity $${Math.round(f.liquidityUsd / 1000)}k · pool ${f.poolAgeHours.toFixed(1)}h old · ${f.holderCount ?? "?"} holders · top wallet ${f.topHolderPct ?? "?"}% · tax ${f.buyTaxPct ?? "?"}/${f.sellTaxPct ?? "?"}% · round trip −${f.roundTripLossPct ?? "?"}%`;
+  const lane = f.lane === "mover" ? `MOVER (1h ${f.priceChange1hPct > 0 ? "+" : ""}${f.priceChange1hPct}%, volume ${f.volumeSpike}x)` : "NEW";
+  return `${lane} · liquidity $${Math.round(f.liquidityUsd / 1000)}k · pool ${f.poolAgeHours < 48 ? f.poolAgeHours.toFixed(1) + "h" : Math.round(f.poolAgeHours / 24) + "d"} old · ${f.holderCount ?? "?"} holders · top wallet ${f.topHolderPct ?? "?"}% · tax ${f.buyTaxPct ?? "?"}/${f.sellTaxPct ?? "?"}% · round trip −${f.roundTripLossPct ?? "?"}%`;
 }
 
 function closePosition(fill: { quoteDelta: number; gasUsd: number }) {

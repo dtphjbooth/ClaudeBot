@@ -219,7 +219,14 @@ export function loadConfig() {
     discoveryMaxTop10Pct: num("DISCOVERY_MAX_TOP10_PCT", 40),
     discoveryMaxRoundTripPct: num("DISCOVERY_MAX_ROUND_TRIP_PCT", 3),
     discoveryMaxRugRisk: num("DISCOVERY_MAX_RUG_RISK", 0.3),
-    discoveryMaxWatch: num("DISCOVERY_MAX_WATCH", 5),
+    discoveryMaxWatch: num("DISCOVERY_MAX_WATCH", 6),
+    // Movers lane: established coins (older than DISCOVERY_MAX_POOL_AGE_DAYS) that are spiking right now
+    discoveryMoverMinLiquidityUsd: num("DISCOVERY_MOVER_MIN_LIQUIDITY_USD", 250_000),
+    discoveryMoverMinChange1hPct: num("DISCOVERY_MOVER_MIN_CHANGE_1H_PCT", 2), // up at least this % in the last hour...
+    discoveryMoverVolumeSpike: num("DISCOVERY_MOVER_VOLUME_SPIKE", 2), // ...or trading at least this many times its normal hourly volume
+    discoveryMaxPump1hPct: num("DISCOVERY_MAX_PUMP_1H_PCT", 40), // up more than this in 1h = too late to chase
+    discoveryEstablishedLiquidityUsd: num("DISCOVERY_ESTABLISHED_LIQUIDITY_USD", 1_000_000), // big + widely held coins get relaxed
+    discoveryEstablishedHolders: num("DISCOVERY_ESTABLISHED_HOLDERS", 5_000), // contract rules (issuer upgrade/mint allowed)
     discoveryMaxChecksPerRefresh: num("DISCOVERY_MAX_CHECKS_PER_REFRESH", 4),
 
     // Economics: round-trip fees + gas must be under this fraction of the take-profit target
