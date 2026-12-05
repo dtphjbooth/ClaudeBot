@@ -22,6 +22,7 @@ export interface BotState {
   haltedReason: string | null; // set by the risk engine; needs a human to clear
   paused: boolean; // set from Telegram /stop and /resume
   paper: { quoteBalance: number; baseBalance: number } | null;
+  pinnedModel: string | null; // the exact model version the thresholds were tuned on
 }
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -29,12 +30,15 @@ const today = () => new Date().toISOString().slice(0, 10);
 export class Store {
   private file: string;
   private journalFile: string;
+  readonly pricesFile: string;
+  private lastMark = 0;
   state: BotState;
 
   constructor(dataDir: string, paperStartUsd: number, isPaper: boolean) {
     fs.mkdirSync(dataDir, { recursive: true });
     this.file = path.join(dataDir, "state.json");
     this.journalFile = path.join(dataDir, "journal.jsonl");
+    this.pricesFile = path.join(dataDir, "prices.jsonl");
     const fresh: BotState = {
       position: null,
       day: today(),
@@ -46,6 +50,7 @@ export class Store {
       haltedReason: null,
       paused: false,
       paper: isPaper ? { quoteBalance: paperStartUsd, baseBalance: 0 } : null,
+      pinnedModel: null,
     };
     this.state = fs.existsSync(this.file) ? { ...fresh, ...JSON.parse(fs.readFileSync(this.file, "utf8")) } : fresh;
     if (isPaper && !this.state.paper) this.state.paper = fresh.paper;
@@ -67,6 +72,17 @@ export class Store {
     const tmp = this.file + ".tmp";
     fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2));
     fs.renameSync(tmp, this.file);
+  }
+
+  // A price mark once a minute, so the calibration report can see what happened after each AI answer.
+  mark(price: number) {
+    if (Date.now() - this.lastMark < 60_000) return;
+    this.lastMark = Date.now();
+    fs.appendFileSync(this.pricesFile, JSON.stringify({ t: Date.now(), p: price }) + "\n");
+  }
+
+  get journalPath() {
+    return this.journalFile;
   }
 
   // Every snapshot that triggered, every AI answer, every risk check and every trade gets a line here.

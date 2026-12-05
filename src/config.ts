@@ -111,6 +111,11 @@ export function loadConfig() {
     privateKey: mode === "live" ? (str("BOT_PRIVATE_KEY") as `0x${string}`) : undefined,
     anthropicApiKey: str("ANTHROPIC_API_KEY"),
     model: str("CLAUDE_MODEL", "claude-sonnet-5-5"),
+    // Exact model version your thresholds were tuned on. Empty = pin to the first version that answers.
+    modelPin: process.env.CLAUDE_MODEL_PIN || null,
+    maxAiFailures: num("AI_MAX_CONSECUTIVE_FAILURES", 3),
+    maxTickErrors: num("MAX_CONSECUTIVE_ERRORS", 5),
+    calibrationHorizonMin: num("CALIBRATION_HORIZON_MIN", 15),
 
     telegramToken: process.env.TELEGRAM_BOT_TOKEN || undefined,
     telegramChatId: process.env.TELEGRAM_CHAT_ID || undefined,

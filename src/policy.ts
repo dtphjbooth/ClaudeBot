@@ -13,7 +13,7 @@ export function decide(trigger: Trigger, verdict: Verdict | null, cfg: Config): 
   if (trigger.kind === "entry_candidate") {
     // No answer from the AI means nothing passes.
     if (!verdict) return { action: "hold", why: "AI unavailable, entries need its confirmation" };
-    if (verdict.data_problem) return { action: "hold", why: "AI flagged a data problem" };
+    if (verdict.data_problem > 0.5) return { action: "hold", why: `AI flagged a likely data problem (${verdict.data_problem})` };
     if (verdict.regime !== "trending_up") return { action: "hold", why: `regime is ${verdict.regime}, not trending_up` };
     if (verdict.setup_score < cfg.minSetupScore) return { action: "hold", why: `setup score ${verdict.setup_score} < ${cfg.minSetupScore}` };
     if (verdict.action !== "buy") return { action: "hold", why: `AI action is ${verdict.action}` };
@@ -25,7 +25,7 @@ export function decide(trigger: Trigger, verdict: Verdict | null, cfg: Config): 
 
   // exit_candidate
   if (!verdict) return { action: "sell", why: "AI unavailable on an exit signal, flattening to safety" };
-  if (verdict.data_problem) return { action: "sell", why: "AI flagged a data problem while holding, flattening" };
+  if (verdict.data_problem > 0.5) return { action: "sell", why: "AI flagged a likely data problem while holding, flattening" };
   const wantsOut =
     (verdict.action === "sell" && verdict.action_confidence >= cfg.minSellConfidence) ||
     verdict.trend_exhausted >= 0.7 ||

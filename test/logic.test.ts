@@ -41,7 +41,7 @@ const st = (): BotState => ({
   consecutiveLosses: 0, lastTradeAt: 0, lastAiCallAt: 0, haltedReason: null, paused: false,
   paper: { quoteBalance: 500, baseBalance: 0 },
 });
-const goodBuy: Verdict = { regime: "trending_up", buying_pressure_building: 0.8, setup_score: 3, trend_exhausted: 0.2, action: "buy", action_confidence: 0.8, data_problem: false, reason: "test" };
+const goodBuy: Verdict = { regime: "trending_up", buying_pressure_building: 0.8, setup_score: 3, trend_exhausted: 0.2, action: "buy", action_confidence: 0.8, data_problem: 0.05, reasons: {} };
 
 t("breakout on 3x volume triggers an entry candidate", () => {
   assert.equal(checkTriggers(buildSnapshot("X", breakout), null, cfg).kind, "entry_candidate");
@@ -97,6 +97,25 @@ t("pause blocks entries but not protective exits", () => {
 });
 t("expensive gas kills small trades on economics", () => {
   assert.equal(checkRisk({ ...prop, gasUsd: 0.9 }, st(), snap, cfg).ok, false);
+});
+
+import fs from "node:fs";
+import { calibrationReport } from "../src/calibration.js";
+t("calibration report buckets answers and scores them", () => {
+  const dir = fs.mkdtempSync("/tmp/cal-");
+  const j: string[] = [], p: string[] = [];
+  const t0 = Date.parse("2026-01-01T00:00:00Z");
+  for (let i = 0; i < 20; i++) {
+    const t = t0 + i * 3_600_000;
+    const up = i % 5 !== 0; // 80% of the time price rises
+    j.push(JSON.stringify({ time: new Date(t).toISOString(), event: "decision", snapshot: { price: 100 },
+      verdict: { buying_pressure_building: 0.8, trend_exhausted: 0.2, action: "buy", action_confidence: 0.8 } }));
+    p.push(JSON.stringify({ t: t + 15 * 60_000, p: up ? 101 : 99 }));
+  }
+  fs.writeFileSync(`${dir}/j.jsonl`, j.join("\n")); fs.writeFileSync(`${dir}/p.jsonl`, p.join("\n"));
+  const r = calibrationReport(`${dir}/j.jsonl`, `${dir}/p.jsonl`, 15);
+  assert.match(r, /buying_pressure_building\s+\(20 answers/);
+  assert.match(r, /said 80-100%: came true 80% \(20\)/);
 });
 
 console.log(`\nAll ${passed} tests passed`);
