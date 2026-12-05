@@ -20,12 +20,14 @@ function fake(judge: Judge, opts: { failKey?: string; badModelKey?: string } = {
   (judge as any).client = {
     messages: {
       create: async (req: any) => {
-        const q: string = req.tools[0].description;
+        const q: string = req.messages[0].content;
         calls.push(q);
-        assert.equal(req.tool_choice.name, "answer");
+        assert.equal(req.tools, undefined, "no forced tool use");
+        assert.equal(req.output_config.format.type, "json_schema");
+        assert.equal(req.output_config.format.schema.additionalProperties, false);
         const key = Object.keys(answers).find((k) => q.includes(k))!;
         if (key === opts.failKey) throw new Error("overloaded");
-        return { model: key === opts.badModelKey ? "other-model" : "claude-test-1", content: [{ type: "tool_use", input: answers[key] }] };
+        return { model: key === opts.badModelKey ? "other-model" : "claude-test-1", stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify(answers[key]) }] };
       },
     },
   };

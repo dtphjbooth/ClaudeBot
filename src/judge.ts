@@ -23,7 +23,7 @@ export type JudgeResult =
 
 // --- The question battery. Each one asks exactly one thing. ---
 type Question = { key: string; prompt: string; schema: Record<string, unknown> };
-const prob = { type: "number", minimum: 0, maximum: 1 };
+const prob = { type: "number", description: "A probability between 0 and 1" };
 const reason = { type: "string", description: "One short sentence. For the log only." };
 
 const QUESTIONS: Question[] = [
@@ -40,7 +40,7 @@ const QUESTIONS: Question[] = [
   {
     key: "setup_score", // Score
     prompt: "How well does this match the entry setup described in the desk rules? 0 = not at all, 1 = weak, 2 = decent, 3 = textbook.",
-    schema: { answer: { type: "integer", minimum: 0, maximum: 3 }, reason },
+    schema: { answer: { type: "integer", description: "0, 1, 2 or 3" }, reason },
   },
   {
     key: "trend_exhausted", // Yes/no as a probability
@@ -81,23 +81,33 @@ export class Judge {
     ].join("\n");
   }
 
+  // Structured output: the API constrains Claude's reply to this JSON schema (output_config.format).
+  // Range limits (0-1, 0-3) are validated in code below, not in the schema.
   private async askOne(q: Question, state: string): Promise<{ input: Record<string, unknown>; model: string }> {
-    const tool: Anthropic.Tool = {
-      name: "answer",
-      description: q.prompt,
-      input_schema: { type: "object", properties: q.schema, required: Object.keys(q.schema) },
-    };
-    const res = await this.client.messages.create({
+    const body = {
       model: this.cfg.model,
       max_tokens: 300,
       system: this.system(),
-      tools: [tool],
-      tool_choice: { type: "tool", name: "answer" },
-      messages: [{ role: "user", content: `QUESTION: ${q.prompt}\n\nSTATE:\n${state}` }],
-    });
-    const block = res.content.find((b) => b.type === "tool_use");
-    if (!block || block.type !== "tool_use") throw new MalformedError(`${q.key}: no answer returned`);
-    return { input: block.input as Record<string, unknown>, model: res.model };
+      messages: [{ role: "user" as const, content: `QUESTION: ${q.prompt}\n\nSTATE:\n${state}\n\nReply with the JSON answer only.` }],
+      output_config: {
+        format: {
+          type: "json_schema",
+          schema: { type: "object", properties: q.schema, required: Object.keys(q.schema), additionalProperties: false },
+        },
+      },
+    };
+    // output_config may be newer than this SDK's type definitions, so the body is passed through as-is.
+    const res = (await this.client.messages.create(body as unknown as Anthropic.MessageCreateParamsNonStreaming)) as Anthropic.Message;
+    if (res.stop_reason === "refusal" || res.stop_reason === "max_tokens") throw new MalformedError(`${q.key}: stopped early (${res.stop_reason})`);
+    const block = res.content.find((b) => b.type === "text");
+    if (!block || block.type !== "text") throw new MalformedError(`${q.key}: no answer returned`);
+    let input: Record<string, unknown>;
+    try {
+      input = JSON.parse(block.text);
+    } catch {
+      throw new MalformedError(`${q.key}: answer was not valid JSON`);
+    }
+    return { input, model: res.model };
   }
 
   async ask(snap: Snapshot, holding: boolean, triggerReason: string): Promise<JudgeResult> {
