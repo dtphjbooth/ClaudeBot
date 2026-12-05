@@ -8,7 +8,7 @@
     "start": "node dist/index.js",
     "dev": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
-    "test": "tsx test/logic.test.ts && tsx test/judge.test.ts && tsx test/discovery.test.ts",
+    "test": "tsx test/logic.test.ts && tsx test/judge.test.ts && tsx test/discovery.test.ts && tsx test/backtest.test.ts",
     "calibration": "tsx src/calibration-cli.ts"
   },
   "license": "UNLICENSED",

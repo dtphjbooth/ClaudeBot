@@ -234,6 +234,11 @@ export function loadConfig() {
     // Economics: round-trip fees + gas must be under this fraction of the take-profit target
     maxCostVsTarget: num("MAX_COST_VS_TARGET", 0.5),
 
+    // Backtest cost assumptions, per side of each trade
+    backtestFeePct: num("BACKTEST_FEE_PCT", 0.1),
+    backtestSlippagePct: num("BACKTEST_SLIPPAGE_PCT", 0.05),
+    backtestGasUsd: num("BACKTEST_GAS_USD", 0.03),
+
     // Paper trading starting balance (in quote stablecoin)
     paperStartUsd: num("PAPER_START_USD", 200),
   };

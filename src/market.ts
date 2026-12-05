@@ -76,8 +76,8 @@ export function atr(candles: Candle[], period = 14): number {
   return recent.reduce((a, b) => a + b, 0) / recent.length;
 }
 
-const pct = (a: number, b: number) => ((a - b) / b) * 100;
-const round = (n: number, dp = 3) => Math.round(n * 10 ** dp) / 10 ** dp;
+export const pct = (a: number, b: number) => ((a - b) / b) * 100;
+export const round = (n: number, dp = 3) => Math.round(n * 10 ** dp) / 10 ** dp;
 
 export interface Snapshot {
   symbol: string;

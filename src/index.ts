@@ -13,6 +13,9 @@ import { Telegram } from "./telegram.js";
 import { calibrationReport } from "./calibration.js";
 import { startDashboard } from "./dashboard.js";
 import { Discovery } from "./discovery.js";
+import { runBacktest, formatReport, type BacktestReport } from "./backtest.js";
+import fs from "node:fs";
+import path from "node:path";
 
 // If startup fails (e.g. a missing setting), tell you on Telegram as well as in the Railway logs.
 async function reportFatal(err: unknown): Promise<never> {
@@ -59,6 +62,35 @@ const lastSnaps: Record<string, Snapshot> = {}; // latest snapshot per coin, for
 let lastTickAt = 0;
 let lastTickNote = "not run yet";
 let pendingTestBuy: string | null = null; // set by /testbuy, handled on the next check
+let backtestRunning = false;
+const backtestFile = path.join(cfg.dataDir, "backtest.json");
+const lastBacktest = (): BacktestReport | null => {
+  try {
+    return JSON.parse(fs.readFileSync(backtestFile, "utf8"));
+  } catch {
+    return null;
+  }
+};
+
+async function startBacktest(days: number) {
+  backtestRunning = true;
+  try {
+    const report = await runBacktest(
+      cfg,
+      activeAssets,
+      days,
+      { feePct: cfg.backtestFeePct, slippagePct: cfg.backtestSlippagePct, gasUsd: cfg.backtestGasUsd },
+      (msg) => console.log("backtest:", msg),
+    );
+    fs.writeFileSync(backtestFile, JSON.stringify(report));
+    store.journal({ event: "backtest", days, passed: report.passed, pnlUsd: report.base.pnlUsd, trades: report.base.trades });
+    await tg.send(formatReport(report));
+  } catch (e) {
+    await tg.send(`❌ Backtest failed: ${(e as Error).message}`);
+  } finally {
+    backtestRunning = false;
+  }
+}
 
 function scanRows() {
   const list = [...activeAssets, ...(discovery ? [...discovery.watch.values()].map((w) => w.asset) : [])];
@@ -145,6 +177,12 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
       if (!discovery.rejections.length) lines.push("✗ none yet");
       return lines.join("\n");
     }
+    case "/backtest": {
+      if (backtestRunning) return "A backtest is already running. Results will arrive here.";
+      const days = Math.min(Math.max(parseInt(arg ?? "30", 10) || 30, 3), 90);
+      void startBacktest(days);
+      return `📊 Backtest started: ${days} days of 1-minute prices for ${activeAssets.length} coins. Downloading and replaying takes a few minutes; results will arrive here and on the dashboard. Trading carries on as normal.`;
+    }
     case "/calibration":
       return calibrationReport(store.journalPath, store.pricesFile, cfg.calibrationHorizonMin);
     case "/status": {
@@ -164,7 +202,7 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
       ].join("\n");
     }
     default:
-      return "Commands: /status /scan /discover /testbuy COIN /stop /resume /clearhalt /calibration /repin";
+      return "Commands: /status /scan /discover /backtest DAYS /testbuy COIN /stop /resume /clearhalt /calibration /repin";
   }
 });
 
@@ -519,6 +557,10 @@ async function main() {
     coins: () => activeAssets.map((a) => a.name),
     cash: async () => (await exec.balances(s(), activeAssets[0])).quote,
     scan: () => ({ rows: scanRows(), lastTickAt, note: lastTickNote }),
+    backtest: () => {
+      const r = lastBacktest();
+      return r ? { running: backtestRunning, report: { ...r, base: { ...r.base, list: undefined } } } : { running: backtestRunning, report: null };
+    },
     discovery: () =>
       discovery
         ? {

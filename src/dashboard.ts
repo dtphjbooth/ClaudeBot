@@ -12,6 +12,7 @@ export interface LiveView {
   cash: () => Promise<number | null>;
   scan: () => { rows: any[]; lastTickAt: number; note: string };
   discovery: () => any;
+  backtest: () => any;
 }
 
 function safeEqual(a: string, b: string) {
@@ -128,6 +129,7 @@ async function buildData(cfg: Config, store: Store, live: LiveView) {
     },
     scan: live.scan(),
     discovery: live.discovery(),
+    backtest: live.backtest(),
     updated: new Date().toISOString(),
   };
 }
@@ -163,6 +165,7 @@ const PAGE = /* html */ `<!doctype html>
   <div class="card"><h2>Scanner: how close each coin is to a buy signal</h2><div id="scanNote" class="muted" style="margin-bottom:8px"></div><div class="scroll"><table id="scan"></table></div></div>
   <div class="card" id="discCard"><h2>🔎 Coin discovery</h2><div id="discNote" class="muted" style="margin-bottom:8px"></div><div class="scroll"><table id="disc"></table></div><h2 style="margin-top:14px">Recently rejected</h2><div class="scroll"><table id="rej"></table></div></div>
   <div class="card"><h2>Realised P&amp;L over time (USD)</h2><div id="chart"><svg id="svg"></svg><div id="tip"></div></div><div id="chartNote" class="muted"></div></div>
+  <div class="card"><h2>📊 Backtest</h2><div id="btNote" class="muted" style="margin-bottom:8px"></div><div id="btChecks"></div><div class="scroll"><table id="bt"></table></div></div>
   <div class="card"><h2>Recent trades</h2><div class="scroll"><table id="trades"></table></div></div>
   <div class="card"><h2>What the bot looked at (latest first)</h2><div class="scroll"><table id="decisions"></table></div></div>
   <div class="card" id="alertsCard"><h2>Alerts</h2><div class="scroll"><table id="alerts"></table></div></div>
@@ -219,6 +222,18 @@ function render(d) {
     $("rej").innerHTML = dc.rejections.length
       ? dc.rejections.map((r) => '<tr><td class="nw">' + time(r.time) + '</td><td class="nw">' + esc(r.token) + '</td><td class="muted">' + esc(r.reason) + '</td></tr>').join("")
       : '<tr><td class="muted">Nothing checked yet.</td></tr>';
+  }
+
+  const bt = d.backtest, br = bt.report;
+  if (!br) {
+    $("btNote").textContent = bt.running ? "Running… results will appear here." : "No backtest yet. Send /backtest in Telegram (e.g. /backtest 30).";
+    $("btChecks").innerHTML = ""; $("bt").innerHTML = "";
+  } else {
+    $("btNote").textContent = (bt.running ? "New run in progress · " : "") + "Last run " + time(br.ranAt) + " · " + br.days + " days · " + br.coins.length + " coins · code rules only · costs " + br.costs.feePct + "% fee + " + br.costs.slippagePct + "% slippage + $" + br.costs.gasUsd + " gas per side";
+    $("btChecks").innerHTML = br.checks.map((c) => '<div>' + (c.pass ? '✅' : '❌') + ' ' + esc(c.label) + ' <span class="muted">' + esc(c.detail) + '</span></div>').join("") +
+      '<div style="margin:6px 0 10px"><b class="' + (br.passed ? 'good' : 'bad') + '">' + (br.passed ? 'Passes the code-rules test' : 'Not ready yet') + '</b></div>';
+    $("bt").innerHTML = '<tr><th>Variation</th><th>P&amp;L</th><th>Trades</th><th>Win</th><th>Avg win / loss</th><th>Drawdown</th></tr>' +
+      br.results.map((x) => '<tr><td>' + esc(x.name) + '</td><td class="nw ' + cls(x.pnlUsd) + '">' + signed(x.pnlUsd) + '</td><td>' + x.trades + '</td><td>' + Math.round(x.winRate * 100) + '%</td><td class="nw">+' + x.avgWinPct.toFixed(2) + '% / ' + x.avgLossPct.toFixed(2) + '%</td><td>' + x.maxDrawdownPct.toFixed(1) + '%</td></tr>').join("");
   }
 
   drawChart(d.equity);
