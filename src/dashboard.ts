@@ -196,13 +196,13 @@ function render(d) {
   const sc = d.scan;
   $("scanNote").innerHTML = (sc.lastTickAt ? "Last check " + Math.round((Date.now() - sc.lastTickAt) / 1000) + "s ago · " : "") +
     (sc.note.startsWith("NOT") ? '<b class="bad">' + esc(sc.note) + '</b>' : esc(sc.note));
-  $("scan").innerHTML = '<tr><th>Coin</th><th>Price</th><th>To breakout</th><th>Volume</th><th>15-min move</th><th>EMAs</th><th>Signal</th></tr>' +
+  $("scan").innerHTML = '<tr><th>Coin</th><th>Price</th><th>To breakout</th><th>Volume</th><th>15-min move</th><th>Trend / RSI</th><th>Signal</th></tr>' +
     sc.rows.map((r) => r.missing ? '<tr><td>' + esc(r.coin) + '</td><td colspan="6" class="muted">no data</td></tr>' :
       '<tr><td><b>' + esc(r.coin) + '</b></td><td class="nw">$' + price(r.price) + '</td>' +
       '<td class="nw ' + (r.pctToBreakout <= 0 ? 'good' : '') + '">' + (r.pctToBreakout <= 0 ? '▲ above' : r.pctToBreakout.toFixed(2) + '% below') + '</td>' +
       '<td class="nw ' + (r.volume >= r.volumeNeed ? 'good' : '') + '">' + r.volume + 'x <span class="muted">/ ' + r.volumeNeed + 'x</span></td>' +
       '<td class="nw ' + (r.move15 >= r.move15Need ? 'good' : '') + '">' + r.move15 + '% <span class="muted">/ ' + r.move15Need + '%</span></td>' +
-      '<td>' + esc(r.emas) + (r.chaotic ? ' <span class="bad">· too volatile</span>' : '') + '</td>' +
+      '<td class="nw">' + esc(r.emas) + ' · RSI ' + r.rsi + (r.dipReady ? ' <span class="good">· oversold</span>' : '') + (r.chaotic ? ' <span class="bad">· too volatile</span>' : '') + '</td>' +
       '<td>' + (r.result.kind === 'entry_candidate' ? '🟢 <b>yes</b>' : '<span class="muted">' + esc(r.result.reason) + '</span>') + '</td></tr>').join("");
 
   drawChart(d.equity);

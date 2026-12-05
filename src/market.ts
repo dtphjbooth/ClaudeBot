@@ -83,6 +83,7 @@ export interface Snapshot {
   symbol: string;
   time: string;
   price: number;
+  return_1bar_pct: number; // the latest candle's change: > 0 means it closed up
   return_5bars_pct: number;
   return_15bars_pct: number;
   return_60bars_pct: number;
@@ -128,6 +129,7 @@ export function buildSnapshot(symbol: string, candles: Candle[]): Snapshot {
     symbol,
     time: new Date(last.closeTime).toISOString(),
     price: round(price, 4),
+    return_1bar_pct: round(pct(price, closes.at(-2)!)),
     return_5bars_pct: round(pct(price, closes.at(-6)!)),
     return_15bars_pct: round(pct(price, closes.at(-16)!)),
     return_60bars_pct: round(pct(price, closes.at(-61)!)),

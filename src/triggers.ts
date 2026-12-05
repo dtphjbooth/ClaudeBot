@@ -5,7 +5,7 @@ import type { Config } from "./config.js";
 
 export type Trigger =
   | { kind: "none"; reason: string }
-  | { kind: "entry_candidate"; reason: string } // ask the AI: buy?
+  | { kind: "entry_candidate"; reason: string; setup: "trend" | "dip" | "test" } // ask the AI: buy?
   | { kind: "exit_candidate"; reason: string } // ask the AI: sell?
   | { kind: "hard_exit"; reason: string }; // code sells immediately, no AI vote
 
@@ -19,6 +19,9 @@ export function checkTriggers(snap: Snapshot, position: Position | null, cfg: Co
     if (changePct > 0.5 && fromPeakPct <= -cfg.trailingStopPct)
       return { kind: "hard_exit", reason: `trailing stop hit (${fromPeakPct.toFixed(2)}% from peak)` };
 
+    // Dip buys are bought while EMAs point down, so trend-based soft exits don't apply: stops/targets manage them
+    if (position.setup === "dip" || position.setup === "test") return { kind: "none", reason: "holding a dip/test position, exits on stop/target only" };
+
     // Softer signs the trend is ending: let the AI judge it
     if (snap.ema_stack === "bearish") return { kind: "exit_candidate", reason: "EMA stack turned bearish" };
     if (snap.price < snap.low_20bar) return { kind: "exit_candidate", reason: "price broke below 20-bar low" };
@@ -30,13 +33,23 @@ export function checkTriggers(snap: Snapshot, position: Position | null, cfg: Co
   if (snap.atr_percentile_before_bar >= 90) return { kind: "none", reason: "market already in top-10% volatility, too chaotic to enter" };
 
   const breakout = snap.price > snap.high_20bar && snap.volume_vs_20bar_avg >= cfg.breakoutVolumeMult && snap.ema_stack !== "bearish";
-  if (breakout) return { kind: "entry_candidate", reason: `breakout above 20-bar high on ${snap.volume_vs_20bar_avg}x volume` };
+  if (breakout) return { kind: "entry_candidate", setup: "trend", reason: `breakout above 20-bar high on ${snap.volume_vs_20bar_avg}x volume` };
 
   const momentum =
     snap.ema_stack === "bullish" &&
     snap.return_15bars_pct > Math.max(cfg.momentumMinPct, cfg.momentumAtrMult * snap.atr_14_pct) &&
     snap.rsi_14 < 75;
-  if (momentum) return { kind: "entry_candidate", reason: "bullish EMA stack with strong 15-bar momentum" };
+  if (momentum) return { kind: "entry_candidate", setup: "trend", reason: "bullish EMA stack with strong 15-bar momentum" };
+
+  // Dip: sharply oversold and the latest candle closed up (a first sign of a bounce)
+  const dip =
+    cfg.dipBuys && snap.rsi_14 <= cfg.dipRsiMax && snap.return_15bars_pct <= -cfg.dipMinDropPct && snap.return_1bar_pct > 0;
+  if (dip)
+    return {
+      kind: "entry_candidate",
+      setup: "dip",
+      reason: `DIP: oversold (RSI ${snap.rsi_14}) after a ${snap.return_15bars_pct}% drop, latest candle turned up`,
+    };
 
   return { kind: "none", reason: "no entry signal" };
 }
@@ -51,6 +64,7 @@ export function nearMiss(snap: Snapshot, cfg: Config) {
     volumeNeed: cfg.breakoutVolumeMult,
     move15: snap.return_15bars_pct,
     move15Need: +momentumNeed.toFixed(3),
+    dipReady: cfg.dipBuys && snap.rsi_14 <= cfg.dipRsiMax && snap.return_15bars_pct <= -cfg.dipMinDropPct,
     emas: snap.ema_stack,
     rsi: snap.rsi_14,
     chaotic: snap.atr_percentile_before_bar >= 90,

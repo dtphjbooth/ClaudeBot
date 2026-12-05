@@ -111,6 +111,35 @@ t("all 7 coins load on BNB Chain; XLM is refused", () => {
   assert.throws(() => loadConfig(), /XLM/);
   delete process.env.ASSETS;
 });
+// --- Dip buys ---
+const fall = Array.from({ length: 30 }, (_, i) => 3000 - i * 4); // steady 30-bar slide (~4%)
+const dipUp = series([...calm.slice(0, 250), ...fall, 2886.5]); // last candle ticks up
+const dipDown = series([...calm.slice(0, 250), ...fall, 2880]); // still falling
+t("oversold coin whose last candle turned up triggers a DIP candidate", () => {
+  const trig = checkTriggers(buildSnapshot("X", dipUp), null, cfg);
+  assert.equal(trig.kind, "entry_candidate");
+  assert.equal((trig as any).setup, "dip");
+});
+t("oversold coin still falling does not trigger", () => {
+  assert.equal(checkTriggers(buildSnapshot("X", dipDown), null, cfg).kind, "none");
+});
+t("dip policy: needs the fall to look exhausted, never in chaos", () => {
+  const dipTrig = { kind: "entry_candidate" as const, setup: "dip" as const, reason: "DIP" };
+  const v = { ...goodBuy, regime: "trending_down" as const, trend_exhausted: 0.7 };
+  assert.equal(decide(dipTrig, v, cfg).action, "buy");
+  assert.equal(decide(dipTrig, { ...v, trend_exhausted: 0.3 }, cfg).action, "hold");
+  assert.equal(decide(dipTrig, { ...v, regime: "chaotic" }, cfg).action, "hold");
+  assert.equal(decide(dipTrig, null, cfg).action, "hold");
+});
+t("dip positions skip EMA-based soft exits but keep the stop loss", () => {
+  const pos = { asset: "ETH", setup: "dip" as const, entryPrice: 2886, peakPrice: 2886, baseAmount: 0.01, costUsd: 29, openedAt: "" };
+  assert.equal(checkTriggers(buildSnapshot("X", dipUp), pos, cfg).kind, "none");
+  assert.equal(checkTriggers(buildSnapshot("X", dipDown), { ...pos, entryPrice: 2950, peakPrice: 2950 }, cfg).kind, "hard_exit");
+});
+t("DIP_BUYS=false turns dip buys off", () => {
+  assert.equal(checkTriggers(buildSnapshot("X", dipUp), null, { ...cfg, dipBuys: false }).kind, "none");
+});
+
 t("expensive gas kills small trades on economics", () => {
   assert.equal(checkRisk({ ...prop, gasUsd: 0.9 }, st(), snap, cfg).ok, false);
 });

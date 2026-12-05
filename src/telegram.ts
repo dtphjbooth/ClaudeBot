@@ -1,9 +1,9 @@
 // Telegram: trade approvals (when APPROVAL_MODE=telegram), alerts, and commands.
 // Only messages from your own TELEGRAM_CHAT_ID are obeyed.
-// Commands: /status  /stop (pause new entries)  /resume  /clearhalt (clear a risk halt)
+// Commands: /status /scan /testbuy COIN /stop /resume /clearhalt /calibration /repin
 import type { Config } from "./config.js";
 
-type Handler = (cmd: string) => Promise<string>;
+type Handler = (cmd: string, arg?: string) => Promise<string>;
 
 export class Telegram {
   private offset = 0;
@@ -76,7 +76,8 @@ export class Telegram {
                 await this.send(ans === "y" ? "Approved, executing." : "Rejected.");
               }
             } else if (typeof u.message?.text === "string" && u.message.text.startsWith("/")) {
-              const reply = await this.onCommand(u.message.text.trim().split(/\s+/)[0].toLowerCase());
+              const [cmd, arg] = u.message.text.trim().split(/\s+/);
+              const reply = await this.onCommand(cmd.toLowerCase().replace(/@.*$/, ""), arg);
               await this.send(reply);
             }
           }

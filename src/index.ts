@@ -57,6 +57,7 @@ let nativeUsd = 0;
 const lastSnaps: Record<string, Snapshot> = {}; // latest snapshot per coin, for /scan and the dashboard
 let lastTickAt = 0;
 let lastTickNote = "not run yet";
+let pendingTestBuy: string | null = null; // set by /testbuy, handled on the next check
 
 function scanRows() {
   return activeAssets.map((a) => {
@@ -75,7 +76,7 @@ async function halt(reason: string) {
   await tg.send(`🛑 Buying halted: ${reason}.\nProtective sells still run. Send /clearhalt when it's sorted.`);
 }
 
-const tg = new Telegram(cfg, async (cmd) => {
+const tg = new Telegram(cfg, async (cmd, arg) => {
   switch (cmd) {
     case "/stop":
       s().paused = true;
@@ -98,7 +99,12 @@ const tg = new Telegram(cfg, async (cmd) => {
       return "Model pin cleared. The next version that answers becomes the new pin. Send /clearhalt if buying was halted.";
     case "/scan": {
       const age = lastTickAt ? Math.round((Date.now() - lastTickAt) / 1000) + "s ago" : "never";
-      const lines = [`Last check: ${age} | ${lastTickNote}`, `Need: breakout on ${cfg.breakoutVolumeMult}x vol, or 15-bar move ≥ shown, EMAs bullish`, ""];
+      const lines = [
+        `Last check: ${age} | ${lastTickNote}`,
+        `Trend: breakout on ${cfg.breakoutVolumeMult}x vol, or 15-bar move ≥ shown with EMAs bullish`,
+        cfg.dipBuys ? `Dip: RSI ≤ ${cfg.dipRsiMax} after a ≥${cfg.dipMinDropPct}% drop, then an up candle` : "Dip buys: off",
+        "",
+      ];
       for (const r of scanRows() as any[]) {
         if (r.missing) {
           lines.push(`${r.coin}: no data`);
@@ -106,10 +112,18 @@ const tg = new Telegram(cfg, async (cmd) => {
         }
         const bo = r.pctToBreakout <= 0 ? "ABOVE 20-bar high" : `${r.pctToBreakout}% below high`;
         lines.push(
-          `${r.result.kind === "entry_candidate" ? "🟢" : "⚪️"} ${r.coin}: ${bo}, vol ${r.volume}x | 15m ${r.move15}% (need ${r.move15Need}%) | EMAs ${r.emas}${r.chaotic ? " | too volatile" : ""}`,
+          `${r.result.kind === "entry_candidate" ? "🟢" : "⚪️"} ${r.coin}: ${bo}, vol ${r.volume}x | 15m ${r.move15}% (need ${r.move15Need}%) | EMAs ${r.emas} | RSI ${r.rsi}${r.dipReady ? " | DIP: oversold, waiting for an up candle" : ""}${r.chaotic ? " | too volatile" : ""}`,
         );
       }
       return lines.join("\n");
+    }
+    case "/testbuy": {
+      if (cfg.mode !== "paper") return "/testbuy only works in paper mode.";
+      const coin = (arg ?? "").toUpperCase();
+      if (!activeAssets.some((a) => a.name === coin)) return `Usage: /testbuy COIN (one of ${activeAssets.map((a) => a.name).join(", ")})`;
+      if (s().position) return `Already holding ${s().position!.asset}. One position at a time.`;
+      pendingTestBuy = coin;
+      return `🧪 Test buy of ${coin} queued for the next check (within ${cfg.pollSec}s). Claude will be asked as normal, then the risk checks and your approval run.`;
     }
     case "/calibration":
       return calibrationReport(store.journalPath, store.pricesFile, cfg.calibrationHorizonMin);
@@ -130,7 +144,7 @@ const tg = new Telegram(cfg, async (cmd) => {
       ].join("\n");
     }
     default:
-      return "Commands: /status /scan /stop /resume /clearhalt /calibration /repin";
+      return "Commands: /status /scan /testbuy COIN /stop /resume /clearhalt /calibration /repin";
   }
 });
 
@@ -145,7 +159,15 @@ function closePosition(fill: { quoteDelta: number; gasUsd: number }) {
   return { pnl, halted };
 }
 
-async function trade(asset: Asset, side: "buy" | "sell", snap: Snapshot, why: string, protective: boolean, verdict?: Verdict) {
+async function trade(
+  asset: Asset,
+  side: "buy" | "sell",
+  snap: Snapshot,
+  why: string,
+  protective: boolean,
+  verdict?: Verdict,
+  setup: "trend" | "dip" | "test" = "trend",
+) {
   const st = s();
   const bal = await exec.balances(st, asset);
   const amountIn =
@@ -168,7 +190,7 @@ async function trade(asset: Asset, side: "buy" | "sell", snap: Snapshot, why: st
   // Approval gate: buys wait for you when APPROVAL_MODE=telegram. Sells never wait, they reduce risk.
   if (side === "buy" && cfg.approvalMode === "telegram") {
     const msg = [
-      `🟢 BUY ${asset.name} (${cfg.mode.toUpperCase()})`,
+      `🟢 BUY ${asset.name} (${cfg.mode.toUpperCase()})${setup === "dip" ? " · DIP BUY" : setup === "test" ? " · TEST" : ""}`,
       `Size: $${q.usdValue.toFixed(2)} at ~$${q.price.toPrecision(6)}`,
       `Stop: -${cfg.stopLossPct}% | Target: +${cfg.takeProfitPct}% | Gas: ~$${q.gasUsd.toFixed(3)}`,
       `Route: ${q.route.label}`,
@@ -192,6 +214,7 @@ async function trade(asset: Asset, side: "buy" | "sell", snap: Snapshot, why: st
   if (side === "buy") {
     st.position = {
       asset: asset.name,
+      setup,
       entryPrice: fill.price,
       peakPrice: fill.price,
       baseAmount: fill.baseDelta,
@@ -341,6 +364,27 @@ async function tick() {
   }
   lastTickNote = "scanning for buys";
 
+  // A queued /testbuy skips the signal but runs everything else for real (paper only)
+  if (pendingTestBuy && cfg.mode === "paper") {
+    const asset = assetByName(pendingTestBuy);
+    pendingTestBuy = null;
+    const snap = lastSnaps[asset.name];
+    if (!snap) {
+      await tg.send(`🧪 Test buy of ${asset.name}: no market data right now.`);
+      return;
+    }
+    const trigger: Trigger = { kind: "entry_candidate", setup: "test", reason: "TEST: manual test buy requested via Telegram" };
+    const { verdict, model } = await askJudge(asset, snap, false, trigger.reason);
+    const wouldHave = decide({ ...trigger, setup: "trend" }, verdict, cfg);
+    await tg.send(
+      `🧪 Test buy of ${asset.name}. Claude's view: ${verdict ? `${verdict.regime}, setup ${verdict.setup_score}/3, action ${verdict.action} (${verdict.action_confidence})` : "no answer"}\n` +
+        `Normal rules would have said: ${wouldHave.action.toUpperCase()} (${wouldHave.why}). Continuing as a test anyway.`,
+    );
+    store.journal({ event: "decision", asset: asset.name, trigger, snapshot: snap, verdict, model, decision: { action: "buy", why: "test buy (rules bypassed)" } });
+    await trade(asset, "buy", snap, "test buy via /testbuy", false, verdict ?? undefined, "test");
+    return;
+  }
+
   const candidates: { asset: Asset; snap: Snapshot; trigger: Trigger; score: number }[] = [];
   for (const asset of available) {
     const snap = snapByFeed[asset.feedSymbol];
@@ -348,7 +392,8 @@ async function tick() {
     if (trigger.kind !== "entry_candidate") continue;
     if (Date.now() - (st.lastAiCallAt[asset.name] ?? 0) < cfg.aiCooldownSec * 1000) continue; // asked recently
     // Rank in code: volume surge plus momentum relative to the coin's own volatility
-    const score = snap.volume_vs_20bar_avg + Math.max(0, snap.return_15bars_pct) / Math.max(snap.atr_14_pct, 0.01);
+    const strength = trigger.setup === "dip" ? -snap.return_15bars_pct : Math.max(0, snap.return_15bars_pct);
+    const score = snap.volume_vs_20bar_avg + strength / Math.max(snap.atr_14_pct, 0.01);
     candidates.push({ asset, snap, trigger, score });
   }
   if (!candidates.length) return;
@@ -359,7 +404,8 @@ async function tick() {
   const { verdict, model } = await askJudge(best.asset, best.snap, false, best.trigger.reason);
   const decision = decide(best.trigger, verdict, cfg);
   store.journal({ event: "decision", asset: best.asset.name, trigger: best.trigger, snapshot: best.snap, verdict, model, decision });
-  if (decision.action === "buy") await trade(best.asset, "buy", best.snap, decision.why, false, verdict ?? undefined);
+  if (decision.action === "buy" && best.trigger.kind === "entry_candidate")
+    await trade(best.asset, "buy", best.snap, decision.why, false, verdict ?? undefined, best.trigger.setup);
 }
 
 function clearDataHalt() {

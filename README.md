@@ -34,7 +34,9 @@ Journal        -> every decision + reason to journal.jsonl    src/state.ts
 | `TOKEN_MODE` | `whitelist` / `open` | `open` (any token, behind a safety funnel) is Phase 2. |
 | `KILL_SWITCH` | `true` / `false` | Stops all trading at once. |
 
-Telegram commands: `/status`, `/stop` (pause new buys), `/resume`, `/clearhalt` (after a halt), `/calibration` (is the AI's confidence honest?), `/repin` (accept a new Claude version).
+Telegram commands: `/status`, `/scan` (how close each coin is to a signal), `/testbuy COIN` (paper only: runs the full buy cycle without waiting for a signal), `/stop` (pause new buys), `/resume`, `/clearhalt` (after a halt), `/calibration` (is the AI's confidence honest?), `/repin` (accept a new Claude version).
+
+**Two setups:** *Trend* buys breakouts and momentum moves. *Dip* (`DIP_BUYS=true`) buys sharply oversold coins once a candle turns back up, so the bot has something to do in falling markets. Dip positions are managed by stop loss / take profit / trailing stop only. Dip buys are riskier: sometimes the dip keeps dipping.
 
 ## Safeguards from Kiyoro's article
 

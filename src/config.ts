@@ -197,6 +197,11 @@ export function loadConfig() {
     momentumAtrMult: num("MOMENTUM_ATR_MULT", 1.2), // momentum needs a 15-bar move this many times the coin's volatility
     momentumMinPct: num("MOMENTUM_MIN_PCT", 0.4), // ...and at least this % move
 
+    // Dip buys: oversold coins that start turning back up (works in falling markets; higher risk)
+    dipBuys: bool("DIP_BUYS", true),
+    dipRsiMax: num("DIP_RSI_MAX", 30), // RSI at or below this counts as oversold
+    dipMinDropPct: num("DIP_MIN_DROP_PCT", 1.0), // and the coin must have fallen at least this % over 15 bars
+
     // Economics: round-trip fees + gas must be under this fraction of the take-profit target
     maxCostVsTarget: num("MAX_COST_VS_TARGET", 0.5),
 

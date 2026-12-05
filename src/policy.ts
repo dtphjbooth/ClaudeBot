@@ -14,6 +14,15 @@ export function decide(trigger: Trigger, verdict: Verdict | null, cfg: Config): 
     // No answer from the AI means nothing passes.
     if (!verdict) return { action: "hold", why: "AI unavailable, entries need its confirmation" };
     if (verdict.data_problem > 0.5) return { action: "hold", why: `AI flagged a likely data problem (${verdict.data_problem})` };
+    if (trigger.setup === "dip") {
+      // Dip buy: the AI must see the fall as running out of steam, not a crash in progress
+      if (verdict.regime === "chaotic") return { action: "hold", why: "dip: market chaotic" };
+      if (verdict.setup_score < cfg.minSetupScore) return { action: "hold", why: `dip: setup score ${verdict.setup_score}` };
+      if (verdict.action !== "buy") return { action: "hold", why: `dip: AI action is ${verdict.action}` };
+      if (verdict.action_confidence < cfg.minBuyConfidence) return { action: "hold", why: `dip: confidence ${verdict.action_confidence} < ${cfg.minBuyConfidence}` };
+      if (verdict.trend_exhausted < 0.5) return { action: "hold", why: `dip: fall doesn't look exhausted (${verdict.trend_exhausted})` };
+      return { action: "buy", why: `dip bounce confirmed: ${trigger.reason}` };
+    }
     const regimeOk =
       verdict.regime === "trending_up" || (cfg.allowRangingBreakouts && verdict.regime === "ranging" && trigger.reason.startsWith("breakout"));
     if (!regimeOk) return { action: "hold", why: `regime is ${verdict.regime}` };

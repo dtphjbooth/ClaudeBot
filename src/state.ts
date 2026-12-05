@@ -5,6 +5,7 @@ import path from "node:path";
 
 export interface Position {
   asset: string; // ETH, BTC, SOL...
+  setup?: "trend" | "dip" | "test"; // which signal opened it (dip positions skip trend-based soft exits)
   entryPrice: number;
   peakPrice: number;
   baseAmount: number; // how many coins we hold from this position

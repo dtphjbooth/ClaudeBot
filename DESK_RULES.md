@@ -11,3 +11,5 @@ The AI analyst reads this before every decision. It shapes judgment only: every 
 - STILL HOLD WHEN: the move is a lone spike, volume is thin, the market is chaotic, or the coin is already stretched far above its averages.
 - HONESTY: never invent a number. If data looks stale or inconsistent, flag it.
 - CALIBRATION: a confidence of 0.8 should be right about 80% of the time.
+- TWO SETUPS: (1) TREND: a breakout or momentum move starting upward. (2) DIP: a coin that has fallen sharply, is oversold, and whose latest candle turned up. For a DIP, judge whether the selling is exhausting and a bounce is likely, or whether it's a crash still in progress. A DIP with the whole market in free fall, or still accelerating downward, is a hold.
+- The question you were asked says which setup triggered ("DIP:" means a dip setup).
