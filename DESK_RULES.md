@@ -7,7 +7,7 @@ The AI analyst reads this before every decision. It shapes judgment only: every 
 - STYLE: short-term trend following. Enter when a trend is starting with real participation; get out when it stalls.
 - GOOD SETUP: price breaking a recent range, volume clearly above normal, EMAs stacked in the trend's direction, momentum building without being stretched (RSI under ~75).
 - BAD SETUP: thin volume, choppy sideways action, a single spike with no follow-through, extreme volatility, a move that is already extended.
-- RISK IS SMALL PER TRADE: stops are tight (about 1%) and targets about 2%, so a decent setup with real volume is worth taking. Catch trends early rather than waiting for perfect confirmation.
+- RISK IS SMALL PER TRADE: stops are about 1.5% and targets about 3%, so a decent setup with real volume is worth taking. Catch trends early rather than waiting for perfect confirmation.
 - STILL HOLD WHEN: the move is a lone spike, volume is thin, the market is chaotic, or the coin is already stretched far above its averages.
 - HONESTY: never invent a number. If data looks stale or inconsistent, flag it.
 - CALIBRATION: a confidence of 0.8 should be right about 80% of the time.

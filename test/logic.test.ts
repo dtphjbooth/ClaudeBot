@@ -78,7 +78,14 @@ t("AI down on an exit signal flattens to safety", () => {
 const snap = buildSnapshot("X", breakout);
 const prop = { side: "buy" as const, usdValue: 50, quotedPrice: snap.price, gasUsd: 0.02, feePct: 0.05, isProtectiveExit: false };
 t("normal trade passes risk", () => assert.deepEqual(checkRisk(prop, st(), snap, cfg), { ok: true }));
-t("trade above MAX_TRADE_USD is vetoed", () => assert.equal(checkRisk({ ...prop, usdValue: 80 }, st(), snap, cfg).ok, false));
+t("trade above MAX_TRADE_USD is vetoed", () => assert.equal(checkRisk({ ...prop, usdValue: 150 }, st(), snap, cfg).ok, false));
+t("trailing stop waits until the trade is up 1.5%, then sells on a 1.2% dip from the peak", () => {
+  const p = { asset: "ETH", entryPrice: 100, peakPrice: 101, baseAmount: 1, costUsd: 100, openedAt: "" };
+  const at = (price: number, peak: number) => checkTriggers({ ...buildSnapshot("X", flat), price, ema_stack: "mixed", low_20bar: 90 } as any, { ...p, peakPrice: peak }, cfg).kind;
+  assert.equal(at(99.8, 101), "none"); // peak only +1%: no trailing yet, even after a 1.2% dip
+  assert.equal(at(100.7, 102), "hard_exit"); // peak +2%, now 1.27% below it: trailing fires
+  assert.equal(at(101.2, 102), "none"); // only 0.78% below the peak
+});
 t("on-chain price far from feed is vetoed", () => assert.equal(checkRisk({ ...prop, quotedPrice: snap.price * 1.02 }, st(), snap, cfg).ok, false));
 t("second position is vetoed", () => {
   const s = st(); s.position = { asset: "ETH", entryPrice: 1, peakPrice: 1, baseAmount: 1, costUsd: 1, openedAt: "" };
@@ -102,7 +109,7 @@ t("pause blocks entries but not protective exits", () => {
   assert.equal(checkRisk({ ...prop, side: "sell", isProtectiveExit: true }, s, snap, cfg).ok, true);
 });
 t("route fees count in the economics check", () => {
-  assert.equal(checkRisk({ ...prop, feePct: 0.3 }, st(), snap, cfg).ok, true); // 0.05% + 0.25% hops: fine vs a 2% target
+  assert.equal(checkRisk({ ...prop, feePct: 0.3 }, st(), snap, cfg).ok, true); // 0.05% + 0.25% hops: fine vs a 3% target
   assert.equal(checkRisk({ ...prop, feePct: 1.0 }, st(), snap, cfg).ok, false); // a 1% pool: too costly
 });
 t("all 7 coins load on BNB Chain; XLM is refused", () => {

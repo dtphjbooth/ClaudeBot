@@ -17,9 +17,11 @@ export function checkTriggers(snap: Snapshot, position: Position | null, cfg: Co
     const sl = position.stopLossPct ?? cfg.stopLossPct;
     const tp = position.takeProfitPct ?? cfg.takeProfitPct;
     const trail = position.trailingStopPct ?? cfg.trailingStopPct;
+    const trailStart = position.trailingStartPct ?? cfg.trailingStartPct;
     if (changePct <= -sl) return { kind: "hard_exit", reason: `stop loss hit (${changePct.toFixed(2)}%)` };
     if (changePct >= tp) return { kind: "hard_exit", reason: `take profit hit (+${changePct.toFixed(2)}%)` };
-    if (changePct > 0.5 && fromPeakPct <= -trail)
+    const peakGainPct = ((position.peakPrice - position.entryPrice) / position.entryPrice) * 100;
+    if (peakGainPct >= trailStart && fromPeakPct <= -trail)
       return { kind: "hard_exit", reason: `trailing stop hit (${fromPeakPct.toFixed(2)}% from peak)` };
 
     // Dip buys are bought while EMAs point down, so trend-based soft exits don't apply: stops/targets manage them

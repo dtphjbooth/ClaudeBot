@@ -10,6 +10,7 @@ export interface Position {
   takeProfitPct?: number; // exit levels fixed at entry (discovered coins use wider ones)
   stopLossPct?: number;
   trailingStopPct?: number;
+  trailingStartPct?: number;
   entryPrice: number;
   peakPrice: number;
   baseAmount: number; // how many coins we hold from this position

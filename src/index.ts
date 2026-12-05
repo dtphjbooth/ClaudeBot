@@ -260,7 +260,12 @@ async function trade(
       setup,
       assetInfo: asset,
       ...(asset.discovered
-        ? { takeProfitPct: cfg.discoveryTakeProfitPct, stopLossPct: cfg.discoveryStopLossPct, trailingStopPct: cfg.discoveryTrailingStopPct }
+        ? {
+            takeProfitPct: cfg.discoveryTakeProfitPct,
+            stopLossPct: cfg.discoveryStopLossPct,
+            trailingStopPct: cfg.discoveryTrailingStopPct,
+            trailingStartPct: cfg.discoveryTrailingStartPct,
+          }
         : {}),
       entryPrice: fill.price,
       peakPrice: fill.price,

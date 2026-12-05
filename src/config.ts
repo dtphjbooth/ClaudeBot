@@ -170,7 +170,7 @@ export function loadConfig() {
     exitAiCooldownSec: num("EXIT_AI_COOLDOWN_SEC", 180), // min gap between AI sell questions while holding (stops still run every tick)
 
     // Hard risk limits (USD)
-    maxTradeUsd: num("MAX_TRADE_USD", 50),
+    maxTradeUsd: num("MAX_TRADE_USD", 100),
     maxPositionUsd: num("MAX_POSITION_USD", 100),
     dailyLossLimitUsd: num("DAILY_LOSS_LIMIT_USD", 10),
     maxTradesPerDay: num("MAX_TRADES_PER_DAY", 10),
@@ -181,9 +181,10 @@ export function loadConfig() {
     maxGasUsd: num("MAX_GAS_USD", 1),
 
     // Exits handled by code alone (no AI needed)
-    stopLossPct: num("STOP_LOSS_PCT", 1),
-    takeProfitPct: num("TAKE_PROFIT_PCT", 2),
-    trailingStopPct: num("TRAILING_STOP_PCT", 0.8),
+    stopLossPct: num("STOP_LOSS_PCT", 1.5),
+    takeProfitPct: num("TAKE_PROFIT_PCT", 3),
+    trailingStopPct: num("TRAILING_STOP_PCT", 1.2),
+    trailingStartPct: num("TRAILING_START_PCT", 1.5), // trailing stop only kicks in once a trade is up this much,
 
     // Policy thresholds on the AI's answers
     minBuyConfidence: num("MIN_BUY_CONFIDENCE", 0.55),
@@ -208,6 +209,7 @@ export function loadConfig() {
     discoveryTakeProfitPct: num("DISCOVERY_TAKE_PROFIT_PCT", 8),
     discoveryStopLossPct: num("DISCOVERY_STOP_LOSS_PCT", 4),
     discoveryTrailingStopPct: num("DISCOVERY_TRAILING_STOP_PCT", 3),
+    discoveryTrailingStartPct: num("DISCOVERY_TRAILING_START_PCT", 4),
     discoveryMinLiquidityUsd: num("DISCOVERY_MIN_LIQUIDITY_USD", 50_000),
     discoveryMinPoolAgeHours: num("DISCOVERY_MIN_POOL_AGE_HOURS", 3),
     discoveryMaxPoolAgeDays: num("DISCOVERY_MAX_POOL_AGE_DAYS", 30),
