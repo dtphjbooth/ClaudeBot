@@ -208,7 +208,7 @@ function render(d) {
   $("tiles").innerHTML = tiles.map(([l, v, c, sub]) => '<div class="card"><div class="label">' + l + '</div><div class="big ' + c + '">' + v + '</div><div class="label">' + sub + '</div></div>').join("");
   const sc = d.scan;
   const se = sc.sentiment || {};
-  $("scanNote").innerHTML = '<div>Sentiment: <b>Fear &amp; Greed ' + (se.fearGreed ?? "?") + '</b> <span class="muted">(Crypto Fear &amp; Greed Index by alternative.me)</span> · ' + (se.breadthPct ?? "?") + '% of coins in 1h uptrends · BTC 1h ' + (se.btcUp === undefined ? "?" : se.btcUp ? "up" : "down") + '</div>' + (sc.lastTickAt ? "Last check " + Math.round((Date.now() - sc.lastTickAt) / 1000) + "s ago · " : "") +
+  $("scanNote").innerHTML = '<div>Bear-market switch: <b>' + (se.btcDailyUp === undefined ? "?" : se.btcDailyUp ? "BTC above its 50-day average: buying allowed" : "BTC below its 50-day average: no buying") + '</b></div><div>Sentiment: <b>Fear &amp; Greed ' + (se.fearGreed ?? "?") + '</b> <span class="muted">(Crypto Fear &amp; Greed Index by alternative.me)</span> · ' + (se.breadthPct ?? "?") + '% of coins in 1h uptrends · BTC 1h ' + (se.btcUp === undefined ? "?" : se.btcUp ? "up" : "down") + '</div>' + (sc.lastTickAt ? "Last check " + Math.round((Date.now() - sc.lastTickAt) / 1000) + "s ago · " : "") +
     (sc.note.startsWith("NOT") ? '<b class="bad">' + esc(sc.note) + '</b>' : esc(sc.note));
   $("scan").innerHTML = '<tr><th>Coin</th><th>Price</th><th>To breakout</th><th>Volume</th><th>15-min move</th><th>Trend / RSI</th><th>Signal</th></tr>' +
     sc.rows.map((r) => r.missing ? '<tr><td>' + esc(r.coin) + '</td><td colspan="6" class="muted">no data</td></tr>' :
@@ -234,7 +234,7 @@ function render(d) {
 
   const bt = d.backtest, br = bt.report;
   if (!br || !br.combos || !br.hold) {
-    $("btNote").textContent = bt.running ? "Running… results will appear here." : "No strategy-lab run yet. Send /backtest in Telegram (e.g. /backtest 90, or /backtest 90 wide).";
+    $("btNote").textContent = bt.running ? "Running… results will appear here." : "No strategy-lab run yet. Send /backtest in Telegram (e.g. /backtest 365, or /backtest 365 wide).";
     $("btChecks").innerHTML = ""; $("bt").innerHTML = "";
   } else {
     const pc = (n) => (n == null || !isFinite(n) ? "?" : (n >= 0 ? "+" : "") + n.toFixed(1) + "%");
@@ -243,7 +243,7 @@ function render(d) {
     $("btChecks").innerHTML =
       '<div style="margin-bottom:6px">Buy and hold: coins ' + pc(br.hold.tuneAvgPct) + ' then ' + pc(br.hold.checkAvgPct) + ' · BTC ' + pc(br.hold.btcTunePct) + ' then ' + pc(br.hold.btcCheckPct) + '</div>' +
       (p ? '<div style="margin-bottom:6px">Best on tuning: <b>' + esc(p.name) + '</b> · tuning <span class="' + cls(p.tune.pnlUsd) + '">' + signed(p.tune.pnlUsd) + '</span> · unseen <span class="' + cls(p.check.pnlUsd) + '">' + signed(p.check.pnlUsd) + '</span></div>' : '') +
-      br.checks.map((c) => '<div>' + (c.pass ? '✅' : '❌') + ' ' + esc(c.label) + ' <span class="muted">' + esc(c.detail) + '</span></div>').join("") +
+      br.checks.map((c) => '<div>' + (c.info ? (c.pass ? '➕' : '➖') : c.pass ? '✅' : '❌') + ' ' + esc(c.label) + ' <span class="muted">' + esc(c.detail) + '</span></div>').join("") +
       '<div style="margin:6px 0 10px"><b class="' + (br.passed ? 'good' : 'bad') + '">' + (br.passed ? 'Passes: set ' + Object.entries(br.suggestedVariables).map(([k, v]) => k + '=' + v).join(', ') : 'Nothing passes yet') + '</b></div>';
     const rows = [...br.combos].sort((a, b) => b.totalPnl - a.totalPnl);
     $("bt").innerHTML = '<tr><th>Combination</th><th>Total</th><th>Tuning</th><th>Unseen</th><th>Trades</th><th>Win</th></tr>' +

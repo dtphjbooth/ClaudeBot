@@ -40,6 +40,9 @@ export function checkTriggers(snap: Snapshot, position: Position | null, cfg: Co
   // Chaos filter: judged on the bars BEFORE the signal, otherwise every breakout bar would block itself
   if (snap.atr_percentile_before_bar >= 90) return { kind: "none", reason: "market already in top-10% volatility, too chaotic to enter" };
 
+  // Bear-market switch: sit out entirely unless bitcoin is above its 50-day average (missing data = no)
+  if (cfg.regimeFilter && snap.btc_daily_uptrend !== true) return { kind: "none", reason: "bear-market switch: bitcoin below its 50-day average" };
+
   // Market filter: sit out unless both this coin and bitcoin are in a bigger-picture uptrend (missing data = no)
   if (cfg.marketFilter && (snap.coin_1h_uptrend !== true || snap.btc_1h_uptrend !== true))
     return { kind: "none", reason: `market filter: ${snap.coin_1h_uptrend !== true ? "coin" : "bitcoin"} not in a 1h uptrend` };

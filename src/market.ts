@@ -106,6 +106,7 @@ export interface Snapshot {
   // Bigger-picture direction (set when the market filter is used): close above the 50-period EMA on 1-hour candles
   coin_1h_uptrend?: boolean;
   btc_1h_uptrend?: boolean;
+  btc_daily_uptrend?: boolean; // bitcoin's last completed daily close above its 50-day average (bull/bear switch)
   // Market sentiment (set when available): Crypto Fear & Greed Index (alternative.me, 0-100, daily)
   // and breadth = % of the bot's coins above their 1-hour 50-period average
   fear_greed?: number;
@@ -179,4 +180,12 @@ export async function fetchFearGreed(limit = 0): Promise<{ t: number; v: number 
   if (!res.ok) throw new Error(`Fear & Greed ${res.status}`);
   const j = (await res.json()) as { data?: { value: string; timestamp: string }[] };
   return (j.data ?? []).map((d) => ({ t: Number(d.timestamp) * 1000, v: Number(d.value) })).filter((d) => Number.isFinite(d.v)).sort((a, b) => a.t - b.t);
+}
+
+// Bear-market switch: is bitcoin's latest COMPLETED daily close above its 50-day EMA?
+export function uptrendDaily(daily: Candle[]): boolean | undefined {
+  const done = daily.filter((c) => c.closeTime < Date.now());
+  if (done.length < 60) return undefined;
+  const closes = done.map((c) => c.close);
+  return closes[closes.length - 1] > ema(closes, 50)[closes.length - 1];
 }

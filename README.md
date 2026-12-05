@@ -27,14 +27,15 @@ Journal        -> every decision + reason to journal.jsonl    src/state.ts
 
 ## Strategy lab (`/backtest DAYS [wide]`)
 
-Replays past prices (default 90 days) through the bot's real signal and exit code and compares **64 combinations**: candle size (15-minute, 1-hour, 4-hour, daily) × entry style (**trend**: breakouts and momentum, or **pullback**: dips to the 21-period average in an uptrend) × **trend filter** (coin and bitcoin above their 1-hour 50-period average) × **sentiment filter** (Crypto Fear & Greed Index between 25 and 90, and at least half the coins in 1-hour uptrends) × exit style (fixed %, or scaled to each coin's volatility). Exits need two-candle confirmation; dip buys are off in the lab.
+Replays past prices (default **365 days**) through the bot's real signal and exit code and compares **64 combinations**: candle size (**4-hour, daily**) × entry style (**trend** or **pullback**) × **bear-market switch** (only buy when bitcoin's daily close is above its 50-day average) × **sentiment filter** (Crypto Fear & Greed 25–90 and at least half the coins in 1-hour uptrends) × exit style (fixed or volatility-scaled) × **1 or 3 positions at once**. Exits need two-candle confirmation; dip buys are off.
 
-- **Real costs:** each coin's fees, price impact and gas are measured from a live on-chain quote before the run.
-- **Buy and hold:** the report shows what simply holding the coins and BTC would have done over the same periods.
-- **Wide:** `/backtest 90 wide` adds the 30 most traded coins on Binance as research (marked * if the bot can't trade them on its chain). Note the survivorship bias: these are today's popular coins.
-- **No fitting the past:** the best combination is chosen on the first two-thirds and checked on the unseen last third. It passes only with 30+ trades, profit in both periods, and mostly profitable neighbours. The report then lists the exact Railway variables to set.
+- **Real costs** per coin from live on-chain quotes; **buy-and-hold** comparison for context.
+- **Wide:** `/backtest 365 wide` adds the 30 most traded Binance coins as research (marked * if not tradable by the bot).
+- **No fitting the past:** chosen on the first two-thirds, checked on the unseen last third. Passes only with 30+ trades, profit in both periods and mostly profitable neighbours; the report then lists the Railway variables to set. Multi-position trading is lab-only until it proves itself.
 
 Sentiment data: Crypto Fear & Greed Index by [alternative.me](https://alternative.me/crypto/fear-and-greed-index/).
+
+**Live defaults (since lab v3):** 4-hour candles, volatility-scaled exits, confirmed "trend ended" exits, bear-market switch on, dip buys off. Claude is asked at most once per candle per coin.
 
 ## Coin discovery (`TOKEN_MODE=discover`)
 

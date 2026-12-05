@@ -1,6 +1,8 @@
 // Offline backtest tests on simulated prices (no network).
 process.env.ANTHROPIC_API_KEY ??= "test";
 process.env.APPROVAL_MODE = "off";
+// These tests check the original rules; pin the settings they were written for (new defaults are tested separately)
+Object.assign(process.env, { REGIME_FILTER: "false", DIP_BUYS: "true", EXIT_CONFIRM_BARS: "1", EXIT_MODE: "fixed", CANDLE_INTERVAL: "1m" });
 import assert from "node:assert/strict";
 import { loadConfig } from "../src/config.js";
 import { buildSnapshot, type Candle } from "../src/market.js";
@@ -91,4 +93,24 @@ assert.ok(atr.trades > 0);
 const conf = await simulate("conf", series, { ...cfg, exitConfirmBars: 2 }, costs, 200, end);
 assert.ok(conf.trades <= r.trades, "confirmed exits should not trade more");
 console.log(`✓ volatility exits run (${atr.trades} trades); confirmed exits trade less (${conf.trades} vs ${r.trades})`);
+// Bear-market switch: no buys unless bitcoin's daily close is above its 50-day average
+const reg = { ...cfg, regimeFilter: true };
+const one2 = new Map([["AAA", new SnapshotSeries("AAAUSDT", makeCandles(3, 6000))]]);
+assert.equal((await simulate("noreg", one2, reg, costs, 200, end)).trades, 0, "no daily data -> no buys");
+const daily = (up: boolean) => Array.from({ length: 120 }, (_, k) => ({ openTime: Date.UTC(2026, 5, 1) + k * 86_400_000, open: 1, high: 1, low: 1, close: up ? 100 + k : 300 - k, volume: 1, closeTime: Date.UTC(2026, 5, 1) + k * 86_400_000 + 86_399_999 }));
+one2.get("AAA")!.attachRegime(daily(false));
+assert.equal((await simulate("bear", one2, reg, costs, 200, end)).trades, 0, "bitcoin below its 50-day average -> no buys");
+one2.get("AAA")!.attachRegime(daily(true));
+assert.ok((await simulate("bull", one2, reg, costs, 200, end)).trades > 0, "bull market -> buys allowed");
+console.log("✓ bear-market switch: no buys when bitcoin is below its 50-day average (or data is missing)");
+
+// Several positions at once: never more than the limit, and money is split between them
+const multi = await simulate("multi", series, cfg, costs, 200, end, { maxPositions: 3 });
+const events = multi.list.flatMap((t) => [{ t: t.entryTime, d: 1 }, { t: t.exitTime, d: -1 }]).sort((a, b) => a.t - b.t || a.d - b.d);
+let openNow = 0, peak = 0;
+for (const e of events) { openNow += e.d; peak = Math.max(peak, openNow); }
+assert.ok(peak <= 3, `at most 3 open, saw ${peak}`);
+const single = await simulate("single", series, cfg, costs, 200, end, { maxPositions: 1 });
+assert.ok(multi.trades >= single.trades, "more slots -> at least as many trades");
+console.log(`✓ up to 3 positions at once (peak ${peak} open, ${multi.trades} trades vs ${single.trades} with one slot)`);
 console.log("\nBacktest tests passed");

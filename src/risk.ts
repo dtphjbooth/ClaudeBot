@@ -15,11 +15,12 @@ export interface TradeProposal {
   maxTradeUsd?: number; // per-trade cap (smaller for discovered coins)
   targetPct?: number; // take-profit target this trade is aiming for (for the economics check)
   priceTolerancePct?: number; // how far the on-chain price may sit from the market feed
+  maxDataAgeSec?: number; // override for feeds on a different candle size (discovered coins use 1-minute candles)
 }
 
 const intervalSec = (i: string) => {
   const n = parseInt(i, 10);
-  return i.endsWith("m") ? n * 60 : i.endsWith("h") ? n * 3600 : n;
+  return i.endsWith("m") ? n * 60 : i.endsWith("h") ? n * 3600 : i.endsWith("d") ? n * 86400 : n;
 };
 
 export function checkRisk(p: TradeProposal, s: BotState, snap: Snapshot, cfg: Config): RiskResult {
@@ -34,7 +35,8 @@ export function checkRisk(p: TradeProposal, s: BotState, snap: Snapshot, cfg: Co
 
   // Entries only from here
   // Stale data: never buy on an old picture of the market (for discovered coins this also means "nobody is trading it")
-  if (snap.data_age_sec > intervalSec(cfg.candleInterval) * 2 + 30) return { ok: false, rule: `stale data (${snap.data_age_sec}s old)` };
+  const maxAge = p.maxDataAgeSec ?? intervalSec(cfg.candleInterval) * 2 + 30;
+  if (snap.data_age_sec > maxAge) return { ok: false, rule: `stale data (${snap.data_age_sec}s old)` };
 
   // Price sanity: the on-chain quote must agree with the market feed
   const impact = Math.abs((p.quotedPrice - snap.price) / snap.price) * 100;

@@ -24,11 +24,12 @@ let calls = 0;
 const assets = cfg.assets.slice(0, 3);
 const t0 = Date.now();
 const fearGreed = Array.from({ length: 400 }, (_, k) => ({ t: Date.now() - (400 - k) * 86_400_000, v: 30 + (k % 50) }));
-const r = await runBacktest(cfg, assets, 60, { feePct: 0.1, slippagePct: 0.05, gasUsd: 0.03 }, {
+const r = await runBacktest(cfg, assets, 120, { feePct: 0.1, slippagePct: 0.05, gasUsd: 0.03 }, {
   measuredCosts: { [assets[0].name]: { feePct: 0.05, slippagePct: 0.02, gasUsd: 0.02 } },
   fearGreed,
 });
-assert.equal(r.combos.length, 64, "4 candle sizes x 2 entries x trend filter x sentiment x exits");
+assert.equal(r.combos.length, 64, "2 candle sizes x 2 entries x bear switch x sentiment x exits x positions");
+assert.ok(r.combos.some((c) => c.maxPositions === 3) && r.combos.some((c) => c.regimeFilter));
 assert.ok(r.checks.length >= 1 && Number.isFinite(r.hold.btcTunePct));
 assert.equal(r.costs[assets[0].name].measured, true);
 assert.equal(r.costs[assets[1].name].measured, false);

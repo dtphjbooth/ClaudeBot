@@ -1,6 +1,8 @@
 // Offline tests of the decision chain: indicators -> triggers -> policy -> risk. No network needed.
 process.env.ANTHROPIC_API_KEY ??= "test";
 process.env.APPROVAL_MODE = "off";
+// These tests check the original rules; pin the settings they were written for (new defaults are tested separately)
+Object.assign(process.env, { REGIME_FILTER: "false", DIP_BUYS: "true", EXIT_CONFIRM_BARS: "1", EXIT_MODE: "fixed", CANDLE_INTERVAL: "1m" });
 process.env.TRADING_MODE = "paper";
 import assert from "node:assert/strict";
 import { loadConfig } from "../src/config.js";

@@ -2,7 +2,7 @@
 // Every POLL_SEC: code scans every coin -> triggers -> best candidate goes to the AI -> policy -> risk -> (approval) -> execute -> journal.
 // One position at a time across all coins (Kiyoro): while holding, the scan for new buys doesn't run.
 import { loadConfig, type Asset } from "./config.js";
-import { fetchCandles, buildSnapshot, uptrend1h, fetchFearGreed, type Snapshot } from "./market.js";
+import { fetchCandles, buildSnapshot, uptrend1h, uptrendDaily, fetchFearGreed, type Snapshot } from "./market.js";
 import { checkTriggers, nearMiss, exitLevels, type Trigger } from "./triggers.js";
 import { Judge, type Verdict } from "./judge.js";
 import { decide } from "./policy.js";
@@ -74,6 +74,21 @@ async function currentFearGreed(): Promise<number | undefined> {
   return fearGreed.v;
 }
 
+// Bear-market switch: bitcoin's daily trend, refreshed hourly
+let btcDaily: { at: number; up: boolean | undefined } = { at: 0, up: undefined };
+async function btcDailyUp(): Promise<boolean | undefined> {
+  if (Date.now() - btcDaily.at < 3_600_000) return btcDaily.up;
+  try {
+    btcDaily = { at: Date.now(), up: uptrendDaily(await fetchCandles("BTCUSDT", "1d", 120)) };
+  } catch {
+    btcDaily.at = Date.now() - 3_000_000;
+  }
+  return btcDaily.up;
+}
+
+// Ask Claude at most once per candle per coin (a 4-hour signal stays "on" for 4 hours)
+const lastAiCandle: Record<string, string> = {};
+
 // Market filter: 1-hour trend per coin, refreshed every 10 minutes
 const hourlyTrend = new Map<string, { at: number; up: boolean | undefined }>();
 async function trend1h(feed: string): Promise<boolean | undefined> {
@@ -88,7 +103,7 @@ async function trend1h(feed: string): Promise<boolean | undefined> {
   }
 }
 let lastTickAt = 0;
-let lastSentiment: { fearGreed?: number; breadthPct?: number; btcUp?: boolean } = {};
+let lastSentiment: { fearGreed?: number; breadthPct?: number; btcUp?: boolean; btcDailyUp?: boolean } = {};
 let lastTickNote = "not run yet";
 let pendingTestBuy: string | null = null; // set by /testbuy, handled on the next check
 let backtestRunning = false;
@@ -274,10 +289,10 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
     case "/backtest": {
       if (backtestRunning) return "A backtest is already running. Results will arrive here.";
       const parts = (arg ?? "").toLowerCase().split(/\s+/);
-      const days = Math.min(Math.max(parseInt(parts[0] ?? "", 10) || 90, 21), 365);
+      const days = Math.min(Math.max(parseInt(parts[0] ?? "", 10) || 365, 60), 730);
       const wide = parts.includes("wide");
       void startBacktest(days, wide);
-      return `📊 Strategy lab v2 started: ${days} days, ${activeAssets.length} coins${wide ? " + the 30 most traded Binance coins (research)" : ""}. Testing 15m/1h/4h/daily candles × trend vs pullback entries × trend filter × sentiment filter × fixed vs volatility exits (64 combinations), with real per-coin costs and a buy-and-hold comparison. Takes several minutes${wide ? " (longer for wide)" : ""}; results will arrive here and on the dashboard.`;
+      return `📊 Strategy lab v3 started: ${days} days, ${activeAssets.length} coins${wide ? " + the 30 most traded Binance coins (research)" : ""}. Testing 4-hour and daily candles × trend vs pullback × bear-market switch × sentiment × fixed vs volatility exits × 1 vs 3 positions (64 combinations), with real per-coin costs and a buy-and-hold comparison. Takes several minutes${wide ? " (longer for wide)" : ""}; results will arrive here and on the dashboard.`;
     }
     case "/adopt": {
       if (cfg.mode !== "live") return "/adopt is for live mode (paper holdings are always tracked).";
@@ -325,6 +340,7 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
         `Total since ${since}: P&L ${tot.pnl >= 0 ? "+" : "−"}$${Math.abs(tot.pnl).toFixed(2)} over ${tot.trades} closed trades${tot.trades ? ` (${Math.round((tot.wins / tot.trades) * 100)}% won)` : ""}`,
         `Today: P&L $${st.realizedPnlTodayUsd.toFixed(2)}, ${st.tradesToday} trades`,
         `Paused: ${st.paused} | Halted: ${st.haltedReason ?? "no"} | Kill switch: ${cfg.killSwitch}`,
+        `Bear-market switch: BTC daily ${lastSentiment.btcDailyUp === undefined ? "?" : lastSentiment.btcDailyUp ? "above 50-day avg (buying allowed)" : "below 50-day avg (no buying)"}${cfg.regimeFilter ? "" : " [switch off]"} · candles ${cfg.candleInterval}`,
         `Sentiment: Fear & Greed ${lastSentiment.fearGreed ?? "?"} (alternative.me) · ${lastSentiment.breadthPct ?? "?"}% of coins in 1h uptrends · BTC 1h ${lastSentiment.btcUp === undefined ? "?" : lastSentiment.btcUp ? "up" : "down"}`,
         `Model pin: ${st.pinnedModel ?? "not set yet"}`,
         storageWarning() ?? "",
@@ -404,6 +420,7 @@ async function trade(
       maxTradeUsd: tradeCap,
       targetPct,
       priceTolerancePct: asset.discovered ? 3 : undefined,
+      maxDataAgeSec: asset.discovered ? 150 : undefined,
     },
     st,
     snap,
@@ -551,13 +568,15 @@ async function tick() {
   const known = ups.filter((u) => u !== undefined);
   const breadth = known.length ? Math.round((known.filter(Boolean).length / known.length) * 100) : undefined;
   const fg = await currentFearGreed();
+  const btcDay = await btcDailyUp();
   for (const f of Object.keys(snapByFeed)) {
+    snapByFeed[f].btc_daily_uptrend = btcDay;
     snapByFeed[f].btc_1h_uptrend = btcUp;
     snapByFeed[f].coin_1h_uptrend = await trend1h(f);
     snapByFeed[f].fear_greed = fg;
     snapByFeed[f].market_breadth_pct = breadth;
   }
-  lastSentiment = { fearGreed: fg, breadthPct: breadth, btcUp };
+  lastSentiment = { fearGreed: fg, breadthPct: breadth, btcUp, btcDailyUp: btcDay };
   for (const a of activeAssets) {
     const sn = snapByFeed[a.feedSymbol];
     if (sn) {
@@ -604,6 +623,8 @@ async function tick() {
       // Soft exit signals can persist for many ticks. Re-ask at most every EXIT_AI_COOLDOWN_SEC to keep AI costs down.
       // Hard exits (stop loss, take profit, trailing stop) are checked by code every tick regardless.
       if (Date.now() - (st.lastAiCallAt[asset.name] ?? 0) < cfg.exitAiCooldownSec * 1000) return;
+      if (lastAiCandle[asset.name] === snap.time) return; // already asked about this candle
+      lastAiCandle[asset.name] = snap.time;
       ({ verdict, model } = await askJudge(asset, snap, true, trigger.reason));
     }
     const decision = decide(trigger, verdict, cfg);
@@ -659,6 +680,7 @@ async function tick() {
       try {
         const sn = await getSnapshot(w.asset.feedSymbol, 60);
         sn.btc_1h_uptrend = lastSentiment.btcUp;
+        sn.btc_daily_uptrend = lastSentiment.btcDailyUp;
         sn.coin_1h_uptrend = true; // no 1h feed for discovered coins: the bitcoin check still applies
         sn.fear_greed = lastSentiment.fearGreed;
         sn.market_breadth_pct = lastSentiment.breadthPct;
@@ -678,6 +700,7 @@ async function tick() {
     const trigger = checkTriggers(snap, null, cfg, { allowDip: !asset.discovered }); // no dip-buying unknown coins
     if (trigger.kind !== "entry_candidate") continue;
     if (Date.now() - (st.lastAiCallAt[asset.name] ?? 0) < cfg.aiCooldownSec * 1000) continue; // asked recently
+    if (lastAiCandle[asset.name] === snap.time) continue; // already asked about this candle
     // Rank in code: volume surge plus momentum relative to the coin's own volatility
     const strength = trigger.setup === "dip" ? -snap.return_15bars_pct : Math.max(0, snap.return_15bars_pct);
     const score = snap.volume_vs_20bar_avg + strength / Math.max(snap.atr_14_pct, 0.01);
@@ -688,6 +711,7 @@ async function tick() {
   const best = candidates[0]; // only the strongest signal costs an AI call this tick
   store.journal({ event: "candidates", ranked: candidates.map((c) => ({ asset: c.asset.name, score: +c.score.toFixed(2), why: c.trigger.reason })) });
 
+  lastAiCandle[best.asset.name] = best.snap.time;
   const { verdict, model } = await askJudge(best.asset, best.snap, false, best.trigger.reason);
   const decision = decide(best.trigger, verdict, cfg, { discovered: best.asset.discovered });
   if (best.asset.discovered && decision.action === "hold" && decision.why.includes("rug risk")) discovery?.remove(best.asset.name, decision.why, 24);

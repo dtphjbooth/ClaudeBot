@@ -176,7 +176,7 @@ export function loadConfig() {
 
     // Loop timing
     pollSec: num("POLL_SEC", 20), // how often code re-checks the market
-    candleInterval: str("CANDLE_INTERVAL", "1m"),
+    candleInterval: str("CANDLE_INTERVAL", "4h"), // backtests: 1-minute and 15-minute candles lost money in every test
     aiCooldownSec: num("AI_COOLDOWN_SEC", 120), // min gap between AI buy questions about the same coin
     exitAiCooldownSec: num("EXIT_AI_COOLDOWN_SEC", 180), // min gap between AI sell questions while holding (stops still run every tick)
 
@@ -210,7 +210,7 @@ export function loadConfig() {
     momentumMinPct: num("MOMENTUM_MIN_PCT", 0.4), // ...and at least this % move
 
     // Dip buys: oversold coins that start turning back up (works in falling markets; higher risk)
-    dipBuys: bool("DIP_BUYS", true),
+    dipBuys: bool("DIP_BUYS", false),
     dipRsiMax: num("DIP_RSI_MAX", 30), // RSI at or below this counts as oversold
     dipMinDropPct: num("DIP_MIN_DROP_PCT", 1.0), // and the coin must have fallen at least this % over 15 bars
 
@@ -243,7 +243,7 @@ export function loadConfig() {
     discoveryMaxChecksPerRefresh: num("DISCOVERY_MAX_CHECKS_PER_REFRESH", 4),
 
     // Confirmation for "trend ended" sells: candles in a row closing below the 21-period average (1 = no extra wait)
-    exitConfirmBars: num("EXIT_CONFIRM_BARS", 1),
+    exitConfirmBars: num("EXIT_CONFIRM_BARS", 2),
 
     // Entry style: "trend" = breakouts & momentum (original), "pullback" = buy dips to the 21-average in an uptrend, "both"
     entryStyle: str("ENTRY_STYLE", "trend") as "trend" | "pullback" | "both",
@@ -254,11 +254,14 @@ export function loadConfig() {
     sentimentMaxFearGreed: num("SENTIMENT_MAX_FEAR_GREED", 90), // above = extreme greed: sit out
     sentimentMinBreadthPct: num("SENTIMENT_MIN_BREADTH_PCT", 50), // % of coins above their 1h 50-average
 
+    // Bear-market switch: only buy when bitcoin's daily close is above its 50-day average
+    regimeFilter: bool("REGIME_FILTER", true),
+
     // Market filter: only buy when the coin AND bitcoin are above their 1-hour 50-period average
     marketFilter: bool("MARKET_FILTER", false),
 
     // Exits: "fixed" uses the % settings above; "atr" sizes stop/target/trailing from each coin's own volatility
-    exitMode: str("EXIT_MODE", "fixed") as "fixed" | "atr",
+    exitMode: str("EXIT_MODE", "atr") as "fixed" | "atr",
     atrStopMult: num("ATR_STOP_MULT", 2),
     atrTargetMult: num("ATR_TARGET_MULT", 4),
     atrTrailMult: num("ATR_TRAIL_MULT", 2),
