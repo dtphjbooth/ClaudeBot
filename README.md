@@ -1,6 +1,6 @@
 # AI Trader: Phase 1
 
-A crypto trend-following bot that scans **BNB, ETH, BTC, SOL, XRP, ADA and DOGE** on BNB Chain (PancakeSwap v3), or ETH on Base (Uniswap v3). Code watches the market every few seconds. Claude is only asked when code spots a possible trend, and a hard-coded risk engine has the final say on every trade. Its wallet is a normal account you can view in MetaMask.
+A crypto trend-following bot that scans **BNB, ETH, BTC, SOL, XRP, ADA, DOGE, CAKE, UNI and DOT** on BNB Chain (PancakeSwap v3), or ETH on Base (Uniswap v3). Code watches the market every few seconds. Claude is only asked when code spots a possible trend, and a hard-coded risk engine has the final say on every trade. Its wallet is a normal account you can view in MetaMask.
 
 ```
 Scout (code)   -> candles + indicators for every coin         src/market.ts
@@ -17,7 +17,7 @@ Journal        -> every decision + reason to journal.jsonl    src/state.ts
 
 **It can:** buy and sell the coins in `ASSETS` against USDT from its own wallet, one coin at a time, and approve the router for the exact trade amount only.
 
-**Coins:** on BNB Chain, everything except BNB is a **Binance-Peg** token: issued by Binance and backed 1:1 by coins Binance holds. They track the real price, but you're trusting Binance's reserves. **XLM is not included**: its Binance-Peg token trades only a few thousand dollars a day, and lookalike "XLM" tokens on BNB Chain are a scam risk.
+**Coins:** on BNB Chain, everything except BNB is a **Binance-Peg** token: issued by Binance and backed 1:1 by coins Binance holds. They track the real price, but you're trusting Binance's reserves. **XLM and EGLD are not included**: its Binance-Peg token trades only a few thousand dollars a day, and lookalike "XLM" tokens on BNB Chain are a scam risk.
 
 **Extra checks:** at startup each coin's token contract is read on-chain and any mismatch disables that coin. Every live swap is simulated first, and nothing is sent if the simulation fails. The bot finds the best PancakeSwap route (direct, or via WBNB) and refreshes it every 10 minutes.
 

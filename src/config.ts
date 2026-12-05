@@ -78,6 +78,13 @@ export const CHAINS: Record<ChainName, ChainConfig> = {
       XRP: { name: "XRP", symbol: "XRP", address: "0x1D2F0da169ceB9fC7B3144628dB156f3F6c60dBE", decimals: 18, feedSymbol: "XRPUSDT" },
       ADA: { name: "ADA", symbol: "ADA", address: "0x3EE2200Efb3400fAbB9AacF31297cBdD1d435D47", decimals: 18, feedSymbol: "ADAUSDT" },
       DOGE: { name: "DOGE", symbol: "DOGE", address: "0xbA2aE424d960c26247Dd6c32edC70B295c744C43", decimals: 8, feedSymbol: "DOGEUSDT" },
+      CAKE: { name: "CAKE", symbol: "CAKE", address: "0x0E09FaBB73Bd3Ade0a17ECC321fD13a19e81cE82", decimals: 18, feedSymbol: "CAKEUSDT" }, // PancakeSwap's own token
+      UNI: { name: "UNI", symbol: "UNI", address: "0xBf5140A22578168FD562DCcF235E5D43A02ce9B1", decimals: 18, feedSymbol: "UNIUSDT" },
+      DOT: { name: "DOT", symbol: "DOT", address: "0x7083609fCE4d1d8Dc0C979AAb8c869Ea2C873402", decimals: 18, feedSymbol: "DOTUSDT" }, // thin pools on BNB Chain: price checks will often skip it
+      // Not included:
+      //  EGLD: its Binance-Peg token trades only a few thousand dollars a day on BNB Chain
+      //  BORG: SwissBorg's token lives on Ethereum/Solana; no verified BNB Chain version or Binance price feed
+      //  BASE: Base (the network) has no token; "Base Protocol" (BASE) is a tiny, unrelated Ethereum token
       // XLM deliberately left out: the Binance-Peg XLM token trades only a few thousand dollars a day,
       // so swaps would suffer heavy price impact. Lookalike "XLM" tokens on BNB Chain are a scam risk.
     },

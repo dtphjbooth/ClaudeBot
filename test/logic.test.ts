@@ -112,8 +112,10 @@ t("route fees count in the economics check", () => {
   assert.equal(checkRisk({ ...prop, feePct: 0.3 }, st(), snap, cfg).ok, true); // 0.05% + 0.25% hops: fine vs a 3% target
   assert.equal(checkRisk({ ...prop, feePct: 1.0 }, st(), snap, cfg).ok, false); // a 1% pool: too costly
 });
-t("all 7 coins load on BNB Chain; XLM is refused", () => {
-  assert.deepEqual(cfg.assets.map((a) => a.name), ["BNB", "ETH", "BTC", "SOL", "XRP", "ADA", "DOGE"]);
+t("all 10 coins load on BNB Chain; XLM and EGLD are refused", () => {
+  assert.deepEqual(cfg.assets.map((a) => a.name), ["BNB", "ETH", "BTC", "SOL", "XRP", "ADA", "DOGE", "CAKE", "UNI", "DOT"]);
+  process.env.ASSETS = "ETH,EGLD";
+  assert.throws(() => loadConfig(), /EGLD/);
   process.env.ASSETS = "ETH,XLM";
   assert.throws(() => loadConfig(), /XLM/);
   delete process.env.ASSETS;
