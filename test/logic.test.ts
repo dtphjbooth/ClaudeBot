@@ -1,0 +1,102 @@
+// Offline tests of the decision chain: indicators -> triggers -> policy -> risk. No network needed.
+process.env.ANTHROPIC_API_KEY ??= "test";
+process.env.APPROVAL_MODE = "off";
+process.env.TRADING_MODE = "paper";
+import assert from "node:assert/strict";
+import { loadConfig } from "../src/config.js";
+import { buildSnapshot, type Candle } from "../src/market.js";
+import { checkTriggers } from "../src/triggers.js";
+import { decide } from "../src/policy.js";
+import { checkRisk, recordClose } from "../src/risk.js";
+import type { BotState } from "../src/state.js";
+import type { Verdict } from "../src/judge.js";
+
+const cfg = loadConfig();
+let passed = 0;
+const t = (name: string, fn: () => void) => {
+  fn();
+  passed++;
+  console.log("✓", name);
+};
+
+function series(prices: number[], volLast = 1): Candle[] {
+  const now = Date.now() - 1000;
+  return prices.map((p, i) => ({
+    openTime: now - (prices.length - i) * 60_000,
+    open: p,
+    high: p * 1.0005,
+    low: p * 0.9995,
+    close: p,
+    volume: i === prices.length - 1 ? 100 * volLast : 100,
+    closeTime: now - (prices.length - i - 1) * 60_000,
+  }));
+}
+// Calm wobble around 3000 for 280 bars, then a breakout bar
+const calm = Array.from({ length: 280 }, (_, i) => 3000 + Math.sin(i / 3) * 3);
+const breakout = series([...calm, 3020], 3);
+const flat = series([...calm, 3000.5], 1);
+
+const st = (): BotState => ({
+  position: null, day: new Date().toISOString().slice(0, 10), realizedPnlTodayUsd: 0, tradesToday: 0,
+  consecutiveLosses: 0, lastTradeAt: 0, lastAiCallAt: 0, haltedReason: null, paused: false,
+  paper: { quoteBalance: 500, baseBalance: 0 },
+});
+const goodBuy: Verdict = { regime: "trending_up", buying_pressure_building: 0.8, setup_score: 3, trend_exhausted: 0.2, action: "buy", action_confidence: 0.8, data_problem: false, reason: "test" };
+
+t("breakout on 3x volume triggers an entry candidate", () => {
+  assert.equal(checkTriggers(buildSnapshot("X", breakout), null, cfg).kind, "entry_candidate");
+});
+t("quiet market triggers nothing", () => {
+  assert.equal(checkTriggers(buildSnapshot("X", flat), null, cfg).kind, "none");
+});
+t("stop loss is a hard exit with no AI vote", () => {
+  const pos = { entryPrice: 3100, peakPrice: 3100, baseAmount: 0.01, costUsd: 31, openedAt: "" };
+  const trig = checkTriggers(buildSnapshot("X", flat), pos, cfg);
+  assert.equal(trig.kind, "hard_exit");
+  assert.equal(decide(trig, null, cfg).action, "sell");
+});
+t("entry needs the AI: no answer means hold", () => {
+  assert.equal(decide({ kind: "entry_candidate", reason: "" }, null, cfg).action, "hold");
+});
+t("confident trending verdict passes policy", () => {
+  assert.equal(decide({ kind: "entry_candidate", reason: "" }, goodBuy, cfg).action, "buy");
+});
+t("low confidence or ranging regime is held", () => {
+  assert.equal(decide({ kind: "entry_candidate", reason: "" }, { ...goodBuy, action_confidence: 0.5 }, cfg).action, "hold");
+  assert.equal(decide({ kind: "entry_candidate", reason: "" }, { ...goodBuy, regime: "ranging" }, cfg).action, "hold");
+});
+t("AI down on an exit signal flattens to safety", () => {
+  assert.equal(decide({ kind: "exit_candidate", reason: "" }, null, cfg).action, "sell");
+});
+
+const snap = buildSnapshot("X", breakout);
+const prop = { side: "buy" as const, usdValue: 50, quotedPrice: snap.price, gasUsd: 0.02, isProtectiveExit: false };
+t("normal trade passes risk", () => assert.deepEqual(checkRisk(prop, st(), snap, cfg), { ok: true }));
+t("trade above MAX_TRADE_USD is vetoed", () => assert.equal(checkRisk({ ...prop, usdValue: 80 }, st(), snap, cfg).ok, false));
+t("on-chain price far from feed is vetoed", () => assert.equal(checkRisk({ ...prop, quotedPrice: snap.price * 1.02 }, st(), snap, cfg).ok, false));
+t("second position is vetoed", () => {
+  const s = st(); s.position = { entryPrice: 1, peakPrice: 1, baseAmount: 1, costUsd: 1, openedAt: "" };
+  assert.equal(checkRisk(prop, s, snap, cfg).ok, false);
+});
+t("daily loss limit halts entries but exits still allowed", () => {
+  const s = st();
+  const halted = recordClose(s, -25, cfg);
+  assert.ok(halted?.startsWith("daily loss"));
+  assert.equal(checkRisk(prop, s, snap, cfg).ok, false);
+  assert.equal(checkRisk({ ...prop, side: "sell", isProtectiveExit: true }, s, snap, cfg).ok, true);
+});
+t("3 losses in a row halts the desk", () => {
+  const s = st();
+  recordClose(s, -1, cfg); recordClose(s, -1, cfg);
+  assert.ok(recordClose(s, -1, cfg)?.includes("in a row"));
+});
+t("pause blocks entries but not protective exits", () => {
+  const s = st(); s.paused = true;
+  assert.equal(checkRisk(prop, s, snap, cfg).ok, false);
+  assert.equal(checkRisk({ ...prop, side: "sell", isProtectiveExit: true }, s, snap, cfg).ok, true);
+});
+t("expensive gas kills small trades on economics", () => {
+  assert.equal(checkRisk({ ...prop, gasUsd: 0.9 }, st(), snap, cfg).ok, false);
+});
+
+console.log(`\nAll ${passed} tests passed`);

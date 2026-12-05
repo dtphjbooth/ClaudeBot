@@ -1,0 +1,63 @@
+// RISK OFFICER: deterministic, hard-coded, checked before every order. No model gets a vote.
+import type { Config } from "./config.js";
+import type { BotState } from "./state.js";
+import type { Snapshot } from "./market.js";
+
+export type RiskResult = { ok: true } | { ok: false; rule: string };
+
+export interface TradeProposal {
+  side: "buy" | "sell";
+  usdValue: number;
+  quotedPrice: number; // effective price from the on-chain quote
+  gasUsd: number;
+  isProtectiveExit: boolean; // stop loss / take profit / trailing / flatten-to-safety
+}
+
+const intervalSec = (i: string) => {
+  const n = parseInt(i, 10);
+  return i.endsWith("m") ? n * 60 : i.endsWith("h") ? n * 3600 : n;
+};
+
+export function checkRisk(p: TradeProposal, s: BotState, snap: Snapshot, cfg: Config): RiskResult {
+  if (cfg.killSwitch) return { ok: false, rule: "KILL_SWITCH is on" };
+  if (s.paused && !p.isProtectiveExit) return { ok: false, rule: "paused from Telegram" };
+
+  // Stale data: never act on an old picture of the market
+  if (snap.data_age_sec > intervalSec(cfg.candleInterval) * 2 + 30) return { ok: false, rule: `stale data (${snap.data_age_sec}s old)` };
+
+  // Price sanity: the on-chain quote must agree with the market feed
+  const impact = Math.abs((p.quotedPrice - snap.price) / snap.price) * 100;
+  if (impact > cfg.maxPriceImpactPct + 0.3) return { ok: false, rule: `on-chain price is ${impact.toFixed(2)}% off the market feed` };
+
+  if (p.gasUsd > cfg.maxGasUsd) return { ok: false, rule: `gas $${p.gasUsd.toFixed(2)} > max $${cfg.maxGasUsd}` };
+
+  if (p.side === "sell") return { ok: true }; // exits are always allowed past this point
+
+  // Entries only from here
+  if (s.haltedReason) return { ok: false, rule: `desk halted: ${s.haltedReason}` };
+  if (s.position) return { ok: false, rule: "one position at a time" };
+  if (p.usdValue > cfg.maxTradeUsd + 0.01) return { ok: false, rule: `trade $${p.usdValue.toFixed(2)} > MAX_TRADE_USD` };
+  if (p.usdValue > cfg.maxPositionUsd) return { ok: false, rule: "MAX_POSITION_USD" };
+  if (p.usdValue < 5) return { ok: false, rule: "trade under $5, not worth the fees" };
+  if (-s.realizedPnlTodayUsd >= cfg.dailyLossLimitUsd) return { ok: false, rule: "daily loss limit reached" };
+  if (s.tradesToday >= cfg.maxTradesPerDay) return { ok: false, rule: "MAX_TRADES_PER_DAY reached" };
+  if (s.consecutiveLosses >= cfg.maxConsecutiveLosses) return { ok: false, rule: `${s.consecutiveLosses} losses in a row` };
+  if (Date.now() - s.lastTradeAt < cfg.tradeCooldownSec * 1000) return { ok: false, rule: "trade cooldown" };
+
+  // Economics: round-trip fees + gas must be small next to the expected move (use the take-profit target)
+  const poolFeePct = (cfg.chain.poolFee / 1_000_000) * 100 * 2;
+  const gasPct = ((p.gasUsd * 2) / p.usdValue) * 100;
+  if (poolFeePct + gasPct > cfg.takeProfitPct / 3)
+    return { ok: false, rule: `fees+gas ${(poolFeePct + gasPct).toFixed(2)}% too big vs ${cfg.takeProfitPct}% target` };
+
+  return { ok: true };
+}
+
+// After each closed trade: update counters and halt the desk if a limit is crossed.
+export function recordClose(s: BotState, pnlUsd: number, cfg: Config): string | null {
+  s.realizedPnlTodayUsd += pnlUsd;
+  s.consecutiveLosses = pnlUsd < 0 ? s.consecutiveLosses + 1 : 0;
+  if (-s.realizedPnlTodayUsd >= cfg.dailyLossLimitUsd) s.haltedReason = `daily loss limit hit ($${s.realizedPnlTodayUsd.toFixed(2)})`;
+  else if (s.consecutiveLosses >= cfg.maxConsecutiveLosses) s.haltedReason = `${s.consecutiveLosses} losing trades in a row`;
+  return s.haltedReason;
+}

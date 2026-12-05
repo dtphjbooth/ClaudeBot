@@ -1,0 +1,34 @@
+// STRATEGIST: turns the AI's answers into an action using fixed thresholds in code.
+// Edit the thresholds here or in env vars, never in a prompt.
+import type { Verdict } from "./judge.js";
+import type { Trigger } from "./triggers.js";
+import type { Config } from "./config.js";
+
+export type Decision = { action: "buy" | "sell" | "hold"; why: string };
+
+export function decide(trigger: Trigger, verdict: Verdict | null, cfg: Config): Decision {
+  if (trigger.kind === "hard_exit") return { action: "sell", why: trigger.reason };
+  if (trigger.kind === "none") return { action: "hold", why: trigger.reason };
+
+  if (trigger.kind === "entry_candidate") {
+    // No answer from the AI means nothing passes.
+    if (!verdict) return { action: "hold", why: "AI unavailable, entries need its confirmation" };
+    if (verdict.data_problem) return { action: "hold", why: "AI flagged a data problem" };
+    if (verdict.regime !== "trending_up") return { action: "hold", why: `regime is ${verdict.regime}, not trending_up` };
+    if (verdict.setup_score < cfg.minSetupScore) return { action: "hold", why: `setup score ${verdict.setup_score} < ${cfg.minSetupScore}` };
+    if (verdict.action !== "buy") return { action: "hold", why: `AI action is ${verdict.action}` };
+    if (verdict.action_confidence < cfg.minBuyConfidence)
+      return { action: "hold", why: `confidence ${verdict.action_confidence} < ${cfg.minBuyConfidence}` };
+    if (verdict.trend_exhausted > 0.5) return { action: "hold", why: `move looks exhausted (${verdict.trend_exhausted})` };
+    return { action: "buy", why: `trend confirmed: ${trigger.reason}` };
+  }
+
+  // exit_candidate
+  if (!verdict) return { action: "sell", why: "AI unavailable on an exit signal, flattening to safety" };
+  if (verdict.data_problem) return { action: "sell", why: "AI flagged a data problem while holding, flattening" };
+  const wantsOut =
+    (verdict.action === "sell" && verdict.action_confidence >= cfg.minSellConfidence) ||
+    verdict.trend_exhausted >= 0.7 ||
+    verdict.regime === "trending_down";
+  return wantsOut ? { action: "sell", why: `exit confirmed: ${trigger.reason}` } : { action: "hold", why: "AI judges trend intact" };
+}
