@@ -4,7 +4,7 @@ import "dotenv/config";
 import type { Address } from "viem";
 
 function str(name: string, fallback?: string): string {
-  const v = process.env[name];
+  const v = process.env[name]?.trim();
   if (v === undefined || v === "") {
     if (fallback !== undefined) return fallback;
     throw new Error(`Missing required environment variable: ${name}`);
@@ -155,8 +155,8 @@ export function loadConfig() {
     maxTickErrors: num("MAX_CONSECUTIVE_ERRORS", 5),
     calibrationHorizonMin: num("CALIBRATION_HORIZON_MIN", 15),
 
-    telegramToken: process.env.TELEGRAM_BOT_TOKEN || undefined,
-    telegramChatId: process.env.TELEGRAM_CHAT_ID || undefined,
+    telegramToken: process.env.TELEGRAM_BOT_TOKEN?.trim() || undefined,
+    telegramChatId: process.env.TELEGRAM_CHAT_ID?.trim() || undefined,
     approvalTimeoutSec: num("APPROVAL_TIMEOUT_SEC", 120),
 
     dataDir: str("DATA_DIR", "./data"),

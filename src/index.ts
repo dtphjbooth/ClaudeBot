@@ -12,7 +12,34 @@ import { Store } from "./state.js";
 import { Telegram } from "./telegram.js";
 import { calibrationReport } from "./calibration.js";
 
-const cfg = loadConfig();
+// If startup fails (e.g. a missing setting), tell you on Telegram as well as in the Railway logs.
+async function reportFatal(err: unknown): Promise<never> {
+  const msg = err instanceof Error ? err.message : String(err);
+  console.error("FATAL:", msg);
+  const token = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  const chat = process.env.TELEGRAM_CHAT_ID?.trim();
+  if (token && chat) {
+    try {
+      await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chat_id: chat, text: `❌ Bot failed to start:\n${msg}` }),
+        signal: AbortSignal.timeout(10_000),
+      });
+    } catch {
+      /* nothing more we can do */
+    }
+  }
+  process.exit(1);
+}
+
+const cfg: ReturnType<typeof loadConfig> = await (async () => {
+  try {
+    return loadConfig();
+  } catch (e) {
+    return reportFatal(e);
+  }
+})();
 const store = new Store(cfg.dataDir, cfg.paperStartUsd, cfg.mode === "paper");
 const judge = new Judge(cfg);
 const exec = new Executor(cfg);
@@ -305,6 +332,7 @@ async function main() {
   console.log(`AI trader starting | mode=${cfg.mode} chain=${cfg.chain.name} dex=${cfg.chain.dexName} approval=${cfg.approvalMode} coins=${cfg.assets.map((a) => a.name).join(",")}`);
   if (cfg.mode === "live") console.log(`Bot wallet: ${exec.address}`);
   tg.startPolling();
+  await tg.send(`⏳ Starting up (${cfg.mode}, ${cfg.chain.name}). Checking coins on-chain...`);
 
   // Check every coin's token contract on-chain before trading anything
   const { ok, problems } = await exec.verifyAssets(cfg.assets);
@@ -346,7 +374,4 @@ for (const sig of ["SIGINT", "SIGTERM"] as const) {
   });
 }
 
-main().catch((e) => {
-  console.error(e);
-  process.exit(1);
-});
+main().catch((e) => reportFatal(e));
