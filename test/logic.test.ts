@@ -9,7 +9,7 @@ import { loadConfig } from "../src/config.js";
 import { buildSnapshot, type Candle } from "../src/market.js";
 import { checkTriggers, exitLevels, isReentry } from "../src/triggers.js";
 import { decide } from "../src/policy.js";
-import { checkRisk, recordClose } from "../src/risk.js";
+import { checkRisk, recordClose, dailyLimitUsd } from "../src/risk.js";
 import type { BotState } from "../src/state.js";
 import type { Verdict } from "../src/judge.js";
 
@@ -113,9 +113,9 @@ t("daily loss limit halts entries but exits still allowed", () => {
   assert.equal(checkRisk(prop, s, snap, cfg).ok, false);
   assert.equal(checkRisk({ ...prop, side: "sell", isProtectiveExit: true }, s, snap, cfg).ok, true);
 });
-t("3 losses in a row halts the desk", () => {
+t(`${cfg.maxConsecutiveLosses} losses in a row halts the desk`, () => {
   const s = st();
-  recordClose(s, -1, cfg); recordClose(s, -1, cfg);
+  for (let k = 1; k < cfg.maxConsecutiveLosses; k++) assert.equal(recordClose(s, -1, cfg), null);
   assert.ok(recordClose(s, -1, cfg)?.includes("in a row"));
 });
 t("pause blocks entries but not protective exits", () => {
@@ -165,7 +165,7 @@ t("DIP_BUYS=false turns dip buys off", () => {
 });
 
 // --- Wallet check (live mode) ---
-import { reconcile } from "../src/reconcile.js";
+import { reconcile, cashMove, cashGapAfterTrade } from "../src/reconcile.js";
 t("wallet check: finds coins the bot isn't managing, ignores dust", () => {
   const r = reconcile([{ coin: "ETH", amount: 0.07, usd: 93 }, { coin: "DOGE", amount: 10, usd: 0.44 }], [], 5, { minUsd: 2, minGasUsd: 1 });
   assert.deepEqual(r.untracked.map((h) => h.coin), ["ETH"]);
@@ -265,6 +265,47 @@ t("saved state from the one-coin version keeps its open trade after the upgrade"
   assert.equal((store.state as any).position, undefined);
   assert.equal(store.positionFor("ZEC")?.baseAmount, 0.2);
   assert.equal(new Store(fsT.mkdtempSync(pathT.join(osT.tmpdir(), "state-")), 200, true).state.positions.length, 0);
+});
+
+t("daily loss limit is 5% of the account at the start of the day (fixed $ if unknown or turned off)", () => {
+  const s = st(); (s as any).dayStartEquityUsd = 2000;
+  const c = { ...cfg, dailyLossLimitPct: 5, dailyLossLimitUsd: 10 };
+  assert.equal(dailyLimitUsd(s, c), 100);
+  assert.equal(recordClose(s, -60, c), null, "−$60 is inside 5% of $2,000");
+  assert.ok(recordClose(s, -45, c)?.startsWith("daily loss"), "−$105 crosses it");
+  assert.equal(dailyLimitUsd({ ...s, dayStartEquityUsd: null } as any, c), 10);
+  assert.equal(dailyLimitUsd(s, { ...c, dailyLossLimitPct: 0 }), 10);
+});
+
+t("a losing-streak halt clears itself the next day (as in the lab); other halts wait for you", () => {
+  const dir = fsT.mkdtempSync(pathT.join(osT.tmpdir(), "state-"));
+  const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+  fsT.writeFileSync(pathT.join(dir, "state.json"), JSON.stringify({ day: yesterday, haltedReason: "6 losing trades in a row", consecutiveLosses: 6 }));
+  const a = new Store(dir, 200, true);
+  assert.equal(a.state.haltedReason, null);
+  assert.equal(a.state.consecutiveLosses, 0);
+  fsT.writeFileSync(pathT.join(dir, "state.json"), JSON.stringify({ day: yesterday, haltedReason: "3 AI failures in a row" }));
+  assert.equal(new Store(dir, 200, true).state.haltedReason, "3 AI failures in a row");
+});
+
+t("discovered coins have their own slot: they never block (or are blocked by) the main coins", () => {
+  const held = (asset: string, discovered = false) => ({ asset, assetInfo: { discovered } as any, entryPrice: 1, peakPrice: 1, baseAmount: 1, costUsd: 1, openedAt: "" });
+  const c = { ...cfg, maxPositions: 2, discoveryMaxPositions: 1 };
+  const s = st(); s.positions = [held("ETH"), held("SOL")];
+  assert.equal(checkRisk({ ...prop, asset: "NEW·1234", discovered: true }, s, snap, c).ok, true, "main slots full, discovery slot free");
+  assert.equal(checkRisk({ ...prop, asset: "BTC" }, s, snap, c).ok, false);
+  s.positions = [held("NEW·1234", true)];
+  assert.equal(checkRisk({ ...prop, asset: "BTC" }, s, snap, c).ok, true, "a discovered coin doesn't take a main slot");
+  assert.equal(checkRisk({ ...prop, asset: "OTHER·5678", discovered: true }, s, snap, c).ok, false, "discovery slot full");
+});
+
+t("deposits and withdrawals are spotted (trades aren't mistaken for them)", () => {
+  assert.deepEqual(cashMove(null, 250), { first: true, move: 0 }, "first look: recorded as the starting deposit");
+  assert.deepEqual(cashMove(100, 600), { first: false, move: 500 }, "a $500 deposit");
+  assert.deepEqual(cashMove(600, 450), { first: false, move: -150 }, "a $150 withdrawal");
+  assert.deepEqual(cashMove(100, 100.4), { first: false, move: 0 }, "dust is ignored");
+  assert.equal(cashGapAfterTrade(500, -95, 405), 0, "a $95 buy explains the change");
+  assert.equal(cashGapAfterTrade(500, -95, 605), 200, "a $200 deposit landed during the trade");
 });
 
 console.log(`\nAll ${passed} tests passed`);

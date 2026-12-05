@@ -32,6 +32,10 @@ export interface BotState {
   pinnedModel: string | null; // the exact model version the thresholds were tuned on
   bench: Record<string, { until: number; reason: string }>; // rejected discovered coins (until -1 = forever)
   startedAt: string; // when this paper/live account's history began (survives restarts only with a volume)
+  dayStartEquityUsd: number | null; // account value at the start of today (the daily loss limit is a % of it)
+  netDepositsUsd: number; // cash you added minus cash you took out (live: includes the first funding)
+  lastQuoteBalance: number | null; // live: USDT the bot last saw, to spot deposits and withdrawals
+  cashMoves: { time: string; usd: number }[]; // deposits (+) and withdrawals (−), newest last
 }
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -65,12 +69,20 @@ export class Store {
       pinnedModel: null,
       bench: {},
       startedAt: new Date().toISOString(),
+      dayStartEquityUsd: null,
+      netDepositsUsd: 0,
+      lastQuoteBalance: null,
+      cashMoves: [],
     };
     this.state = fs.existsSync(this.file) ? { ...fresh, ...JSON.parse(fs.readFileSync(this.file, "utf8")) } : fresh;
     if (isPaper && (!this.state.paper || !this.state.paper.holdings)) this.state.paper = fresh.paper;
     if (typeof this.state.lastAiCallAt !== "object") this.state.lastAiCallAt = {};
     if (!this.state.bench) this.state.bench = {};
     if (!this.state.startedAt) this.state.startedAt = new Date().toISOString();
+    if (typeof this.state.netDepositsUsd !== "number") this.state.netDepositsUsd = 0;
+    if (!Array.isArray(this.state.cashMoves)) this.state.cashMoves = [];
+    if (this.state.dayStartEquityUsd === undefined) this.state.dayStartEquityUsd = null;
+    if (this.state.lastQuoteBalance === undefined) this.state.lastQuoteBalance = null;
     this.freshStart = !fs.existsSync(this.file);
     // Older saves held a single `position`: carry it over so an open trade isn't forgotten
     const old = (this.state as any).position as Position | null | undefined;
@@ -86,8 +98,13 @@ export class Store {
       this.state.day = today();
       this.state.realizedPnlTodayUsd = 0;
       this.state.tradesToday = 0;
-      // A daily-loss halt clears at midnight UTC. Other halts need you.
+      this.state.dayStartEquityUsd = null; // re-measured on the first check of the day
+      // Daily-loss and losing-streak halts clear at midnight UTC (as in the lab). Other halts need you.
       if (this.state.haltedReason?.startsWith("daily loss")) this.state.haltedReason = null;
+      if (this.state.haltedReason?.includes("losing trades in a row")) {
+        this.state.haltedReason = null;
+        this.state.consecutiveLosses = 0;
+      }
       this.save();
     }
   }

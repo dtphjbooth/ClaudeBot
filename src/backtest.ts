@@ -288,7 +288,7 @@ export async function simulate(
   const lastExit = new Map<string, { peak: number; time: number; reason: string }>();
   let cash = startCash;
   const open: Open[] = [];
-  let lastTradeAt = 0, haltedDay = "", curDay = "", dayPnl = 0, dayTrades = 0, losingRun = 0;
+  let lastTradeAt = 0, haltedDay = "", curDay = "", dayPnl = 0, dayTrades = 0, losingRun = 0, dayLimit = cfg.dailyLossLimitUsd;
   const trades: BtTrade[] = [];
   let equityPeak = startCash, maxDd = 0, costsUsd = 0;
 
@@ -313,6 +313,9 @@ export async function simulate(
       dayPnl = 0;
       dayTrades = 0;
       if (haltedDay && haltedDay !== d) haltedDay = "";
+      // Same as live: the daily loss limit is a % of the account value at the start of the day
+      const eq = cash + open.reduce((a, p) => a + p.entryCostUsd, 0);
+      dayLimit = cfg.dailyLossLimitPct > 0 ? (eq * cfg.dailyLossLimitPct) / 100 : cfg.dailyLossLimitUsd;
     }
 
     // 1. Manage every open position
@@ -335,7 +338,7 @@ export async function simulate(
           dayPnl += pnl;
           losingRun = pnl < 0 ? losingRun + 1 : 0;
           lastTradeAt = c.openTime;
-          if (-dayPnl >= cfg.dailyLossLimitUsd || losingRun >= cfg.maxConsecutiveLosses) {
+          if (-dayPnl >= dayLimit || losingRun >= cfg.maxConsecutiveLosses) {
             haltedDay = d;
             losingRun = 0;
           }
@@ -351,7 +354,7 @@ export async function simulate(
         dayPnl += pnl;
         losingRun = pnl < 0 ? losingRun + 1 : 0;
         lastTradeAt = s.candles[i + 1].openTime;
-        if (-dayPnl >= cfg.dailyLossLimitUsd || losingRun >= cfg.maxConsecutiveLosses) {
+        if (-dayPnl >= dayLimit || losingRun >= cfg.maxConsecutiveLosses) {
           haltedDay = d;
           losingRun = 0; // you'd /clearhalt the next morning
         }

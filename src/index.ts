@@ -6,14 +6,15 @@ import { fetchCandles, buildSnapshot, uptrend1h, uptrendDaily, fetchFearGreed, f
 import { checkTriggers, nearMiss, exitLevels, costReferencePct, type Trigger } from "./triggers.js";
 import { Judge, type Verdict } from "./judge.js";
 import { decide } from "./policy.js";
-import { checkRisk, recordClose } from "./risk.js";
+import { checkRisk, recordClose, dailyLimitUsd } from "./risk.js";
 import { Executor } from "./executor.js";
 import { Store } from "./state.js";
 import { Telegram } from "./telegram.js";
 import { calibrationReport } from "./calibration.js";
 import { startDashboard } from "./dashboard.js";
 import { Discovery } from "./discovery.js";
-import { reconcile } from "./reconcile.js";
+import { Scout, COIN_NAMES, type CoinRef } from "./scout.js";
+import { reconcile, cashMove, cashGapAfterTrade } from "./reconcile.js";
 import { runBacktest, formatReport, formatExitStudy, type BacktestReport } from "./backtest.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -108,6 +109,7 @@ let lastTickNote = "not run yet";
 let pendingTestBuy: string | null = null; // set by /testbuy, handled on the next check
 let backtestRunning = false;
 let lastReconcileAt = 0;
+const lastNewsReview: Record<string, number> = {}; // coin -> Scout brief time of the last news exit review
 
 // Live mode: compare the real wallet with the bot's memory. Runs after the first price check, then hourly.
 async function reconcileWallet() {
@@ -122,6 +124,7 @@ async function reconcileWallet() {
       const b = await exec.balances(st, a);
       if (b.base > 0) holdings.push({ coin: a.name, amount: b.base, usd: b.base * (lastPrice[a.name] ?? 0) });
     }
+    await noteCash((await exec.balances(st, activeAssets[0])).quote);
     const nativeWei = await exec.pub.getBalance({ address: exec.address });
     const gasUsd = (Number(nativeWei) / 1e18) * nativeUsd;
     const r = reconcile(holdings, st.positions, gasUsd, { minUsd: cfg.reconcileMinUsd, minGasUsd: cfg.minGasUsd });
@@ -217,7 +220,34 @@ function scanRows() {
   });
 }
 
-const discovery = cfg.tokenMode === "discover" ? new Discovery(cfg, exec, store) : null;
+// SCOUT: its own agent and timer (started in main). It reads the news and writes a brief that fuels the others:
+// the Analyst sees it, the policy blocks buys into bad news, held coins with serious news get an exit review,
+// and Discovery looks up the coins it suggests.
+const scoutCoins = (): CoinRef[] => {
+  const refs: CoinRef[] = activeAssets.map((a) => ({ name: a.name, symbol: a.name, aliases: COIN_NAMES[a.name] ?? [] }));
+  const extra = [...s().positions.map((p) => p.assetInfo).filter((a): a is Asset => !!a?.discovered), ...(discovery ? [...discovery.watch.values()].map((w) => w.asset) : [])];
+  for (const a of extra) if (!refs.some((r) => r.name === a.name)) refs.push({ name: a.name, symbol: a.symbol, aliases: [] });
+  return refs;
+};
+const scout = cfg.scout ? new Scout(cfg, store, scoutCoins) : null;
+const discovery = cfg.tokenMode === "discover" ? new Discovery(cfg, exec, store, () => scout?.watchSymbols() ?? []) : null;
+const isDailyDiscovered = (a: Asset) => a.feedSymbol.startsWith("gtd:");
+
+// What the Analyst gets from the Scout about one coin (null if the Scout has nothing)
+function scoutContext(asset: Asset): Record<string, unknown> | undefined {
+  if (!scout) return undefined;
+  const brief = scout.fresh();
+  const ref = scoutCoins().find((r) => r.name === asset.name) ?? { name: asset.name, symbol: asset.symbol, aliases: [] };
+  const heads = scout.headlinesFor(ref, 5).map((h) => `${Math.round((Date.now() - h.time) / 3_600_000)}h ago (${h.source}): ${h.title}`);
+  const intel = brief?.coins[asset.name];
+  if (!brief && !heads.length) return undefined;
+  return {
+    market_mood: brief?.marketMood ?? "unknown",
+    this_coin: intel ? { news_risk: intel.newsRisk, sentiment: intel.sentiment, summary: intel.summary } : "no notable news",
+    recent_headlines: heads,
+    ...(asset.discovered ? { scout_tip: discovery?.factsFor(asset.name)?.scoutTip ?? null } : {}),
+  };
+}
 
 // Main coins first, then coins on the discovery watchlist, then the coin we're holding (survives restarts)
 const assetByName = (n: string): Asset => {
@@ -251,6 +281,21 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
       tickErrors = 0;
       store.save();
       return "Halt cleared.";
+    case "/deposit":
+    case "/withdraw": {
+      if (cfg.mode !== "paper")
+        return "In live mode just send USDT to (or from) the bot wallet: it's spotted automatically within the hour, or at the next buy.";
+      const usd = Number((arg ?? "").replace(/[$,]/g, "").trim());
+      if (!(usd > 0 && usd <= 1_000_000)) return `Usage: ${cmd} AMOUNT (e.g. ${cmd} 100)`;
+      const st = s();
+      if (cmd === "/withdraw" && usd > st.paper!.quoteBalance) return `Only $${st.paper!.quoteBalance.toFixed(2)} of paper cash is free.`;
+      const signedUsd = cmd === "/deposit" ? usd : -usd;
+      st.paper!.quoteBalance += signedUsd;
+      await recordCashMove(signedUsd, false);
+      return cmd === "/deposit"
+        ? `💰 Added $${usd.toFixed(2)} of paper cash. It's available for the next buy (sizes grow with the account). Net deposits now $${st.netDepositsUsd.toFixed(2)}.`
+        : `💸 Took out $${usd.toFixed(2)} of paper cash. Net deposits now $${st.netDepositsUsd.toFixed(2)}.`;
+    }
     case "/repin":
       s().pinnedModel = null;
       store.save();
@@ -284,11 +329,28 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
       pendingTestBuy = coin;
       return `🧪 Test buy of ${coin} queued for the next check (within ${cfg.pollSec}s). Claude will be asked as normal, then the risk checks and your approval run.`;
     }
+    case "/news": {
+      if (!scout) return "The Scout is off (SCOUT=false).";
+      const b = scout.fresh();
+      const ran = scout.lastRunAt ? `${Math.round((Date.now() - scout.lastRunAt) / 60000)} min ago` : "not yet";
+      const lines = [`📰 Scout: last run ${ran} · ${scout.lastNote}`];
+      if (b) {
+        lines.push(`Mood: ${b.marketMood}`, "", "Coins in the news:");
+        const cs = Object.values(b.coins).sort((x, y) => y.newsRisk - x.newsRisk);
+        for (const c of cs) lines.push(`${c.newsRisk >= cfg.scoutMaxNewsRisk ? "🔴" : c.sentiment > 0.3 ? "🟢" : "⚪️"} ${c.coin}: ${c.summary} (risk ${c.newsRisk}, sentiment ${c.sentiment})`);
+        if (!cs.length) lines.push("• none of your coins");
+        lines.push("", "Suggested for Discovery to look up:");
+        for (const w of b.watch) lines.push(`🔭 ${w.symbol}: ${w.why}`);
+        if (!b.watch.length) lines.push("• none");
+      } else lines.push("No current brief yet.");
+      lines.push("", `Buys are blocked when news risk is above ${cfg.scoutMaxNewsRisk}; a held coin at ${cfg.scoutExitNewsRisk}+ gets an exit review.`);
+      return lines.join("\n");
+    }
     case "/discover": {
       if (!discovery) return "Coin discovery is off (TOKEN_MODE=whitelist).";
       const ago = discovery.lastRefreshAt ? Math.round((Date.now() - discovery.lastRefreshAt) / 60000) + " min ago" : "not yet";
       const lines = [`🔎 Discovery: last refresh ${ago}`, discovery.lastRefreshNote, "", `Watching (${discovery.watch.size}):`];
-      for (const w of discovery.watch.values()) lines.push(`• ${w.asset.name}: ${discoveryFactsLine(w.asset)}`);
+      for (const w of discovery.watch.values()) lines.push(`• ${w.asset.name}: ${discoveryFactsLine(w.asset)}${w.facts.scoutTip ? ` · 📰 Scout: ${w.facts.scoutTip}` : ""}`);
       if (!discovery.watch.size) lines.push("• none yet");
       lines.push("", "Recent rejections:");
       for (const r of discovery.rejections.slice(0, 10)) lines.push(`✗ ${r.token}: ${r.reason}`);
@@ -350,21 +412,28 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
         `Coins: ${activeAssets.map((a) => a.name).join(", ")}`,
         `Positions (${st.positions.length} of ${cfg.maxPositions}): ${st.positions.length ? "\n" + posLines.join("\n") : "flat"}`,
         b ? `Cash: ${b.quote.toFixed(2)} ${cfg.chain.quote.symbol}` : "Cash: unavailable",
-        equity != null && cfg.mode === "paper"
-          ? `Account value: $${equity.toFixed(2)} (${equity >= cfg.paperStartUsd ? "+" : "−"}$${Math.abs(equity - cfg.paperStartUsd).toFixed(2)} vs $${cfg.paperStartUsd} start)`
+        equity != null
+          ? (() => {
+              const putIn = (cfg.mode === "paper" ? cfg.paperStartUsd : 0) + st.netDepositsUsd;
+              return putIn > 0
+                ? `Account value: $${equity.toFixed(2)} (${equity >= putIn ? "+" : "−"}$${Math.abs(equity - putIn).toFixed(2)} vs $${putIn.toFixed(2)} put in${st.netDepositsUsd && cfg.mode === "paper" ? `: $${cfg.paperStartUsd} start + $${st.netDepositsUsd.toFixed(2)} deposits` : ""})`
+                : `Account value: $${equity.toFixed(2)}`;
+            })()
           : "",
         `Total since ${since}: P&L ${tot.pnl >= 0 ? "+" : "−"}$${Math.abs(tot.pnl).toFixed(2)} over ${tot.trades} closed trades${tot.trades ? ` (${Math.round((tot.wins / tot.trades) * 100)}% won)` : ""}`,
-        `Today: P&L $${st.realizedPnlTodayUsd.toFixed(2)}, ${st.tradesToday} trades`,
+        `Today: P&L $${st.realizedPnlTodayUsd.toFixed(2)}, ${st.tradesToday} trades · daily loss limit $${dailyLimitUsd(st, cfg).toFixed(2)}${cfg.dailyLossLimitPct > 0 ? ` (${cfg.dailyLossLimitPct}% of the account at the start of the day)` : ""}`,
         `Paused: ${st.paused} | Halted: ${st.haltedReason ?? "no"} | Kill switch: ${cfg.killSwitch}`,
         `Bear-market switch: BTC daily ${lastSentiment.btcDailyUp === undefined ? "?" : lastSentiment.btcDailyUp ? "above 50-day avg (buying allowed)" : "below 50-day avg (no buying)"}${cfg.regimeFilter ? "" : " [switch off]"} · candles ${cfg.candleInterval}`,
         `Sentiment: Fear & Greed ${lastSentiment.fearGreed ?? "?"} (alternative.me) · ${lastSentiment.breadthPct ?? "?"}% of coins in 1h uptrends · BTC 1h ${lastSentiment.btcUp === undefined ? "?" : lastSentiment.btcUp ? "up" : "down"}`,
         `Model pin: ${st.pinnedModel ?? "not set yet"}`,
+        scout ? `Scout: ${scout.fresh()?.marketMood ?? scout.lastNote} (/news)` : "",
+        discovery ? `Discovery slot: ${st.positions.some((p) => p.assetInfo?.discovered) ? "in use" : "free"} · watching ${discovery.watch.size} (${[...discovery.watch.values()].filter((w) => w.facts.lane === "trend").length} trending)` : "",
         storageWarning() ?? "",
         prices,
       ].join("\n");
     }
     default:
-      return "Commands: /status /scan /discover /backtest DAYS [wide] [capital=N] /testbuy COIN /adopt COIN /stop /resume /clearhalt /calibration /repin";
+      return "Commands: /status /scan /discover /news /backtest DAYS [wide] [capital=N] /testbuy COIN /adopt COIN /deposit N /withdraw N (paper) /stop /resume /clearhalt /calibration /repin";
   }
 });
 
@@ -381,13 +450,46 @@ function storageWarning(): string | null {
 function discoveryFactsLine(asset: Asset) {
   const f = discovery?.factsFor(asset.name);
   if (!f) return "";
-  const lane = f.lane === "mover" ? `MOVER (1h ${f.priceChange1hPct > 0 ? "+" : ""}${f.priceChange1hPct}%, volume ${f.volumeSpike}x)` : "NEW";
+  const lane =
+    f.lane === "mover"
+      ? `MOVER (1h ${f.priceChange1hPct > 0 ? "+" : ""}${f.priceChange1hPct}%, volume ${f.volumeSpike}x)`
+      : f.lane === "trend"
+        ? `TRENDING CANDIDATE (daily candles, 24h ${f.priceChange24hPct > 0 ? "+" : ""}${f.priceChange24hPct}%)`
+        : "NEW";
   return `${lane} · liquidity $${Math.round(f.liquidityUsd / 1000)}k · pool ${f.poolAgeHours < 48 ? f.poolAgeHours.toFixed(1) + "h" : Math.round(f.poolAgeHours / 24) + "d"} old · ${f.holderCount ?? "?"} holders · top wallet ${f.topHolderPct ?? "?"}% · tax ${f.buyTaxPct ?? "?"}/${f.sellTaxPct ?? "?"}% · round trip −${f.roundTripLossPct ?? "?"}%`;
 }
 
 // What the open positions are worth now (last price; cost if there's no price yet)
 function positionsValue() {
   return s().positions.reduce((a, p) => a + (lastPrice[p.asset] ? p.baseAmount * lastPrice[p.asset] : p.costUsd), 0);
+}
+
+// Cash you add or take out: counted separately so it never shows up as profit or loss, and spendable straight away
+async function recordCashMove(usd: number, notify: boolean) {
+  const st = s();
+  st.netDepositsUsd += usd;
+  st.cashMoves = [...st.cashMoves, { time: new Date().toISOString(), usd: +usd.toFixed(2) }].slice(-200);
+  if (st.dayStartEquityUsd != null) st.dayStartEquityUsd = Math.max(0, st.dayStartEquityUsd + usd); // today's loss limit follows the new size
+  store.save();
+  store.journal({ event: usd >= 0 ? "deposit" : "withdrawal", usd, netDepositsUsd: st.netDepositsUsd });
+  if (notify)
+    await tg.send(
+      usd >= 0
+        ? `💰 Deposit spotted: +$${usd.toFixed(2)} ${cfg.chain.quote.symbol}. Available for the next buy; trade sizes grow with the account.`
+        : `💸 Withdrawal spotted: −$${Math.abs(usd).toFixed(2)} ${cfg.chain.quote.symbol}. Trade sizes shrink to match.`,
+    );
+}
+
+// Live: compare the wallet's USDT with what the bot last saw. Trades are accounted for, so any other change is you.
+async function noteCash(quote: number) {
+  if (cfg.mode !== "live") return;
+  const st = s();
+  const { first, move } = cashMove(st.lastQuoteBalance, quote);
+  st.lastQuoteBalance = quote;
+  store.save();
+  // First look at this wallet: what's already there counts as your first deposit
+  if (first && st.netDepositsUsd === 0) await recordCashMove(quote + st.positions.reduce((a, p) => a + p.costUsd, 0), false);
+  if (move) await recordCashMove(move, true);
 }
 
 function closePosition(asset: string, fill: { quoteDelta: number; gasUsd: number }) {
@@ -413,8 +515,11 @@ async function trade(
 ) {
   const st = s();
   const bal = await exec.balances(st, asset);
-  const tradeCap = asset.discovered ? Math.min(cfg.discoveryMaxTradeUsd, cfg.maxTradeUsd) : cfg.maxTradeUsd;
-  const levels = asset.discovered
+  await noteCash(bal.quote); // a deposit you just made is counted (and spendable) before sizing
+  const daily = isDailyDiscovered(asset); // trend-lane coin: main strategy's rules, smaller size
+  const fastDisc = asset.discovered && !daily;
+  const tradeCap = fastDisc ? Math.min(cfg.discoveryMaxTradeUsd, cfg.maxTradeUsd) : cfg.maxTradeUsd;
+  const levels = fastDisc
     ? {
         takeProfitPct: cfg.discoveryTakeProfitPct,
         stopLossPct: cfg.discoveryStopLossPct,
@@ -428,8 +533,9 @@ async function trade(
   if (side === "buy") {
     const equity = bal.quote + positionsValue();
     const reserve = (equity * cfg.cashReservePct) / 100;
-    amountIn = Math.min(tradeCap, cfg.maxPositionUsd, equity / cfg.maxPositions, bal.quote - reserve);
-    const minUsd = asset.discovered ? Math.min(cfg.minTradeUsd, tradeCap * 0.5) : cfg.minTradeUsd;
+    const share = (equity / cfg.maxPositions) * (daily ? cfg.discoveryTrendSizeFactor : 1);
+    amountIn = Math.min(tradeCap, cfg.maxPositionUsd, share, bal.quote - reserve);
+    const minUsd = fastDisc ? Math.min(cfg.minTradeUsd, tradeCap * 0.5) : cfg.minTradeUsd;
     if (amountIn < minUsd) {
       store.journal({ event: "skip", asset: asset.name, side, why: `only $${Math.max(0, amountIn).toFixed(2)} free after the ${cfg.cashReservePct}% USDT reserve (minimum $${minUsd})` });
       return;
@@ -443,10 +549,20 @@ async function trade(
   }
 
   const q = await exec.quote(asset, side, amountIn, nativeUsd);
+  // Daily-candle coins: compare the on-chain quote with the pool's current market price, not yesterday's close
+  if (daily && side === "buy" && discovery) {
+    const px = await discovery.poolPrice(asset.feedSymbol.slice(4), asset.address);
+    if (!px) {
+      store.journal({ event: "skip", asset: asset.name, side, why: "no current market price to check the quote against" });
+      return;
+    }
+    snap = { ...snap, live_price: px };
+  }
   const risk = checkRisk(
     {
       side,
       asset: asset.name,
+      discovered: asset.discovered,
       usdValue: q.usdValue,
       quotedPrice: q.price,
       gasUsd: q.gasUsd,
@@ -455,7 +571,7 @@ async function trade(
       maxTradeUsd: tradeCap,
       targetPct,
       priceTolerancePct: asset.discovered ? 3 : undefined,
-      maxDataAgeSec: asset.discovered ? 150 : undefined,
+      maxDataAgeSec: fastDisc ? 150 : daily ? 2 * 86_400 + 600 : undefined,
     },
     st,
     snap,
@@ -467,11 +583,15 @@ async function trade(
   // Approval gate: buys wait for you when APPROVAL_MODE=telegram. Sells never wait, they reduce risk.
   if (side === "buy" && cfg.approvalMode === "telegram") {
     const msg = [
-      `🟢 BUY ${asset.name} (${cfg.mode.toUpperCase()})${setup === "dip" ? " · DIP BUY" : setup === "test" ? " · TEST" : ""}${asset.discovered ? " · ⚠️ NEW COIN" : ""}`,
+      `🟢 BUY ${asset.name} (${cfg.mode.toUpperCase()})${setup === "dip" ? " · DIP BUY" : setup === "test" ? " · TEST" : ""}${daily ? " · 🔭 TRENDING COIN (outside your list, half size)" : asset.discovered ? " · ⚠️ NEW COIN" : ""}`,
       `Size: $${q.usdValue.toFixed(2)} at ~$${q.price.toPrecision(6)} · position ${st.positions.length + 1} of ${cfg.maxPositions}${st.positions.length ? ` (holding ${st.positions.map((p) => p.asset).join(", ")})` : ""}`,
       `Stop: -${levels.stopLossPct}% | Target: +${levels.takeProfitPct}% | Trailing ${levels.trailingStopPct}% after +${levels.trailingStartPct}% | Gas: ~$${q.gasUsd.toFixed(3)}`,
       asset.discovered ? discoveryFactsLine(asset) : "",
       asset.discovered ? `Contract: ${asset.address}` : "",
+      (() => {
+        const i = scout?.intelFor(asset.name);
+        return i ? `Scout: ${i.summary} (news risk ${i.newsRisk}, sentiment ${i.sentiment})` : "";
+      })(),
       `Route: ${q.route.label}`,
       `Why: ${why}`,
       verdict ? `AI: ${verdict.reasons.action ?? ""} (confidence ${verdict.action_confidence})` : "",
@@ -489,6 +609,17 @@ async function trade(
   }
 
   const fill = await exec.execute(q, st);
+  if (cfg.mode === "live") {
+    // Expected USDT after the trade vs what's really there: any gap is a deposit or withdrawal made meanwhile
+    try {
+      const after = (await exec.balances(st, asset)).quote;
+      const gap = cashGapAfterTrade(bal.quote, fill.quoteDelta, after);
+      st.lastQuoteBalance = after;
+      if (gap) await recordCashMove(gap, true);
+    } catch {
+      st.lastQuoteBalance = null; // re-measured (without counting a deposit) on the next check
+    }
+  }
 
   if (side === "buy") {
     st.positions.push({
@@ -542,9 +673,10 @@ async function getSnapshot(feedSymbol: string, cacheSec = 60): Promise<Snapshot>
   let lastErr: Error | null = null;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      if (feedSymbol.startsWith("gt:")) {
+      if (feedSymbol.startsWith("gt:") || feedSymbol.startsWith("gtd:")) {
         if (!discovery) throw new Error("discovery is off");
-        return buildSnapshot(feedSymbol, await discovery.candles(feedSymbol.slice(3), cacheSec));
+        const daily = feedSymbol.startsWith("gtd:");
+        return buildSnapshot(feedSymbol, await discovery.candles(feedSymbol.slice(daily ? 4 : 3), daily ? Math.max(cacheSec, 600) : cacheSec, daily ? "day" : "minute"));
       }
       return buildSnapshot(feedSymbol, await fetchCandles(feedSymbol, cfg.candleInterval));
     } catch (e) {
@@ -560,7 +692,7 @@ async function askJudge(asset: Asset, snap: Snapshot, holding: boolean, reason: 
   const st = s();
   st.lastAiCallAt[asset.name] = Date.now();
   const facts = asset.discovered ? discovery?.factsFor(asset.name) : undefined;
-  const r = await judge.ask(snap, holding, `${asset.name}: ${reason}`, facts as Record<string, unknown> | undefined);
+  const r = await judge.ask(snap, holding, `${asset.name}: ${reason}`, facts as Record<string, unknown> | undefined, scoutContext(asset));
   if (!r.ok) {
     aiFailures++;
     store.journal({ event: "ai_error", asset: asset.name, error: r.error, malformed: r.malformed, consecutive: aiFailures });
@@ -611,7 +743,16 @@ async function managePosition(pos: import("./state.js").Position, snapByFeed: Re
     pos.peakPrice = snap.price;
     store.save();
   }
-  const trigger = checkTriggers(snap, pos, cfg);
+  let trigger: Trigger = checkTriggers(snap, pos, cfg);
+  // The Scout flagged serious news about a coin we hold: ask the Analyst for an exit review (once per brief)
+  const intel = scout?.intelFor(asset.name);
+  const briefAt = scout?.fresh()?.at ?? 0;
+  if (trigger.kind === "none" && intel && intel.newsRisk >= cfg.scoutExitNewsRisk && lastNewsReview[asset.name] !== briefAt) {
+    lastNewsReview[asset.name] = briefAt;
+    trigger = { kind: "exit_candidate", reason: `Scout flagged serious news (risk ${intel.newsRisk}): ${intel.summary}` };
+    delete lastAiCandle[asset.name]; // allow the review even if this candle was already asked about
+    st.lastAiCallAt[asset.name] = 0;
+  }
   if (trigger.kind === "none") return false;
   let verdict: Verdict | null = null;
   let model: string | undefined;
@@ -623,8 +764,8 @@ async function managePosition(pos: import("./state.js").Position, snapByFeed: Re
     lastAiCandle[asset.name] = snap.time;
     ({ verdict, model } = await askJudge(asset, snap, true, trigger.reason));
   }
-  const decision = decide(trigger, verdict, cfg);
-  store.journal({ event: "decision", asset: asset.name, trigger, snapshot: snap, verdict, model, decision });
+  const decision = decide(trigger, verdict, cfg, { newsRisk: intel?.newsRisk });
+  store.journal({ event: "decision", asset: asset.name, trigger, snapshot: snap, verdict, model, decision, scout: intel ?? null });
   if (decision.action === "sell") await trade(asset, "sell", snap, decision.why, true, verdict ?? undefined);
   return false;
 }
@@ -676,6 +817,17 @@ async function tick() {
     }
   }
   lastTickAt = Date.now();
+  // Account value at the start of the day: the daily loss limit is a % of it
+  if (st.dayStartEquityUsd == null) {
+    try {
+      const b = await exec.balances(st, activeAssets[0]);
+      await noteCash(b.quote);
+      st.dayStartEquityUsd = b.quote + positionsValue();
+      store.save();
+    } catch (e) {
+      store.journal({ event: "error", where: "day start value", error: (e as Error).message });
+    }
+  }
 
   // 2. Manage every coin we hold (exits are checked for each, every tick)
   for (const pos of [...st.positions]) {
@@ -687,16 +839,18 @@ async function tick() {
     }
   }
   const holding = st.positions.map((p) => p.asset);
-  const slotsFree = st.positions.length < cfg.maxPositions;
-  if (!slotsFree) {
-    lastTickNote = `holding ${holding.join(", ")} (max ${cfg.maxPositions}): watching exits only`;
+  const discHeld = st.positions.filter((p) => p.assetInfo?.discovered).length;
+  const mainFree = st.positions.length - discHeld < cfg.maxPositions;
+  const discFree = !!discovery && discHeld < cfg.discoveryMaxPositions;
+  if (!mainFree && !discFree) {
+    lastTickNote = `holding ${holding.join(", ")} (all slots full): watching exits only`;
     return;
   }
 
   // 3. A slot is free: scan every coin we don't hold for a trend starting
-  const available = activeAssets.filter((a) => snapByFeed[a.feedSymbol] && !holding.includes(a.name));
-  if (!available.length) {
-    if (!activeAssets.some((a) => snapByFeed[a.feedSymbol])) await halt("market data stopped updating for every coin");
+  const available = activeAssets.filter((a) => snapByFeed[a.feedSymbol] && !holding.includes(a.name) && mainFree);
+  if (!activeAssets.some((a) => snapByFeed[a.feedSymbol])) {
+    await halt("market data stopped updating for every coin");
     return;
   }
   clearDataHalt();
@@ -705,7 +859,8 @@ async function tick() {
     lastTickNote = st.haltedReason ? `NOT scanning for buys: halted (${st.haltedReason})` : "NOT scanning for buys: paused (/resume)";
     return;
   }
-  lastTickNote = holding.length ? `holding ${holding.join(", ")}; scanning for buys (${cfg.maxPositions - holding.length} slot${cfg.maxPositions - holding.length > 1 ? "s" : ""} free)` : "scanning for buys";
+  const mainSlots = cfg.maxPositions - (st.positions.length - discHeld);
+  lastTickNote = `${holding.length ? `holding ${holding.join(", ")}; ` : ""}scanning for buys (${mainFree ? `${mainSlots} main slot${mainSlots > 1 ? "s" : ""}` : "main slots full"}${discovery ? `, discovery slot ${discFree ? "free" : "full"}` : ""})`;
 
   // A queued /testbuy skips the signal but runs everything else for real (paper only)
   if (pendingTestBuy && cfg.mode === "paper") {
@@ -732,17 +887,18 @@ async function tick() {
   const scanList: Asset[] = [...available];
   if (discovery) {
     try {
-      await discovery.refresh(nativeUsd);
+      await discovery.refresh(nativeUsd); // keeps the watchlist fresh even while the discovery slot is full
     } catch (e) {
       store.journal({ event: "error", where: "discovery", error: (e as Error).message });
     }
     for (const w of discovery.watch.values()) {
-      if (holding.includes(w.asset.name)) continue;
+      if (holding.includes(w.asset.name) || !discFree) continue;
       try {
-        const sn = await getSnapshot(w.asset.feedSymbol, 60);
+        const sn = await getSnapshot(w.asset.feedSymbol, isDailyDiscovered(w.asset) ? 600 : 60);
         sn.btc_1h_uptrend = lastSentiment.btcUp;
         sn.btc_daily_uptrend = lastSentiment.btcDailyUp;
         sn.coin_1h_uptrend = true; // no 1h feed for discovered coins: the bitcoin check still applies
+        if (isDailyDiscovered(w.asset)) sn.live_price = undefined; // daily coins: price checks use the candle and the on-chain quote
         sn.fear_greed = lastSentiment.fearGreed;
         sn.market_breadth_pct = lastSentiment.breadthPct;
         snapByFeed[w.asset.feedSymbol] = sn;
@@ -774,9 +930,10 @@ async function tick() {
 
   lastAiCandle[best.asset.name] = best.snap.time;
   const { verdict, model } = await askJudge(best.asset, best.snap, false, best.trigger.reason);
-  const decision = decide(best.trigger, verdict, cfg, { discovered: best.asset.discovered });
+  const bestIntel = scout?.intelFor(best.asset.name);
+  const decision = decide(best.trigger, verdict, cfg, { discovered: best.asset.discovered, newsRisk: bestIntel?.newsRisk });
   if (best.asset.discovered && decision.action === "hold" && decision.why.includes("rug risk")) discovery?.remove(best.asset.name, decision.why, 24);
-  store.journal({ event: "decision", asset: best.asset.name, trigger: best.trigger, snapshot: best.snap, verdict, model, decision });
+  store.journal({ event: "decision", asset: best.asset.name, trigger: best.trigger, snapshot: best.snap, verdict, model, decision, scout: bestIntel ?? null });
   if (decision.action === "buy" && best.trigger.kind === "entry_candidate")
     await trade(best.asset, "buy", best.snap, decision.why, false, verdict ?? undefined, best.trigger.setup);
 }
@@ -794,11 +951,22 @@ async function main() {
   console.log(`AI trader starting | mode=${cfg.mode} chain=${cfg.chain.name} dex=${cfg.chain.dexName} approval=${cfg.approvalMode} coins=${cfg.assets.map((a) => a.name).join(",")}`);
   if (cfg.mode === "live") console.log(`Bot wallet: ${exec.address}`);
   tg.startPolling();
+  scout?.start(); // the Scout runs on its own timer, separate from the trading loop
   startDashboard(cfg, store, {
     prices: () => lastPrice,
     coins: () => activeAssets.map((a) => a.name),
     cash: async () => (await exec.balances(s(), activeAssets[0])).quote,
     scan: () => ({ rows: scanRows(), lastTickAt, note: lastTickNote, sentiment: lastSentiment }),
+    scout: () =>
+      scout
+        ? {
+            on: true,
+            lastRunAt: scout.lastRunAt,
+            note: scout.lastNote,
+            brief: scout.fresh(),
+            headlines: scout.headlines.slice(0, 8).map((h) => ({ title: h.title, source: h.source, time: h.time })),
+          }
+        : { on: false },
     backtest: () => {
       const r = lastBacktest();
       return { running: backtestRunning, report: r };

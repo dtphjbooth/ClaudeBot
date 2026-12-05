@@ -4,6 +4,7 @@
 import http from "node:http";
 import crypto from "node:crypto";
 import type { Config } from "./config.js";
+import { dailyLimitUsd } from "./risk.js";
 import type { Store } from "./state.js";
 
 export interface LiveView {
@@ -12,6 +13,7 @@ export interface LiveView {
   cash: () => Promise<number | null>;
   scan: () => { rows: any[]; lastTickAt: number; note: string; sentiment?: any };
   discovery: () => any;
+  scout: () => any;
   backtest: () => any;
 }
 
@@ -110,7 +112,8 @@ async function buildData(cfg: Config, store: Store, live: LiveView) {
     killSwitch: cfg.killSwitch,
     model: st.pinnedModel,
     cash: await live.cash().catch(() => null),
-    startCash: cfg.mode === "paper" ? cfg.paperStartUsd : null,
+    // What you've put in: paper start + deposits (live: deposits, including the first funding)
+    startCash: (cfg.mode === "paper" ? cfg.paperStartUsd : 0) + st.netDepositsUsd || null,
     todayPnl: st.realizedPnlTodayUsd,
     startedAt: st.startedAt,
     tradesToday: st.tradesToday,
@@ -127,12 +130,13 @@ async function buildData(cfg: Config, store: Store, live: LiveView) {
     alerts,
     limits: {
       maxTradeUsd: cfg.maxTradeUsd,
-      dailyLossLimitUsd: cfg.dailyLossLimitUsd,
+      dailyLossLimitUsd: dailyLimitUsd(st, cfg),
       stopLossPct: cfg.stopLossPct,
       takeProfitPct: cfg.takeProfitPct,
     },
     scan: live.scan(),
     discovery: live.discovery(),
+    scout: live.scout(),
     backtest: live.backtest(),
     updated: new Date().toISOString(),
   };
@@ -167,6 +171,7 @@ const PAGE = /* html */ `<!doctype html>
 <main>
   <div class="tiles" id="tiles"></div>
   <div class="card"><h2>Scanner: how close each coin is to a buy signal</h2><div id="scanNote" class="muted" style="margin-bottom:8px"></div><div class="scroll"><table id="scan"></table></div></div>
+  <div class="card" id="scoutCard"><h2>📰 Scout (news agent)</h2><div id="scoutNote" class="muted" style="margin-bottom:8px"></div><div id="scoutBody"></div></div>
   <div class="card" id="discCard"><h2>🔎 Coin discovery</h2><div id="discNote" class="muted" style="margin-bottom:8px"></div><div class="scroll"><table id="disc"></table></div><h2 style="margin-top:14px">Recently rejected</h2><div class="scroll"><table id="rej"></table></div></div>
   <div class="card"><h2>Realised P&amp;L over time (USD)</h2><div id="chart"><svg id="svg"></svg><div id="tip"></div></div><div id="chartNote" class="muted"></div></div>
   <div class="card"><h2>📊 Backtest</h2><div id="btNote" class="muted" style="margin-bottom:8px"></div><div id="btChecks"></div><div class="scroll"><table id="bt"></table></div></div>
@@ -200,7 +205,7 @@ function render(d) {
       const posVal = ps.reduce((a, p) => a + (p.price ? p.baseAmount * p.price : p.costUsd), 0);
       const eq = d.cash == null ? null : d.cash + posVal;
       return d.startCash && eq != null
-        ? ["Account value", usd(eq), cls(eq - d.startCash), "cash " + usd(d.cash) + " · started with " + usd(d.startCash, 0) + " (" + signed(eq - d.startCash) + ")"]
+        ? ["Account value", usd(eq), cls(eq - d.startCash), "cash " + usd(d.cash) + " · put in " + usd(d.startCash, 0) + " (" + signed(eq - d.startCash) + ")"]
         : ["Cash", usd(d.cash), "", ""];
     })(),
     ["Total realised P&L", signed(d.totalPnl), cls(d.totalPnl), d.closedTrades + " closed trades since " + new Date(d.startedAt).toLocaleDateString([], { day: "numeric", month: "short" })],
@@ -228,11 +233,24 @@ function render(d) {
     $("discNote").textContent = (dc.lastRefreshAt ? "Last refresh " + Math.round((Date.now() - dc.lastRefreshAt) / 60000) + " min ago · " : "") + dc.note;
     $("disc").innerHTML = dc.watching.length
       ? '<tr><th>Coin</th><th>Lane</th><th>Liquidity</th><th>Pool age</th><th>Holders</th><th>Top wallet</th><th>Tax</th><th>Round trip</th></tr>' +
-        dc.watching.map((w) => '<tr><td class="nw"><b>' + esc(w.coin) + '</b></td><td class="nw">' + (w.facts.lane === 'mover' ? '📈 mover ' + (w.facts.priceChange1hPct > 0 ? '+' : '') + w.facts.priceChange1hPct + '% · ' + w.facts.volumeSpike + 'x vol' : '🆕 new') + '</td><td class="nw">$' + Math.round(w.facts.liquidityUsd / 1000) + 'k</td><td class="nw">' + (w.facts.poolAgeHours < 48 ? w.facts.poolAgeHours.toFixed(1) + 'h' : Math.round(w.facts.poolAgeHours / 24) + 'd') + '</td><td>' + (w.facts.holderCount ?? '?') + '</td><td>' + (w.facts.topHolderPct ?? '?') + '%</td><td class="nw">' + (w.facts.buyTaxPct ?? '?') + ' / ' + (w.facts.sellTaxPct ?? '?') + '%</td><td>−' + (w.facts.roundTripLossPct ?? '?') + '%</td></tr>').join("")
+        dc.watching.map((w) => '<tr><td class="nw"><b>' + esc(w.coin) + '</b></td><td class="nw">' + (w.facts.lane === 'mover' ? '📈 mover ' + (w.facts.priceChange1hPct > 0 ? '+' : '') + w.facts.priceChange1hPct + '% · ' + w.facts.volumeSpike + 'x vol' : w.facts.lane === 'trend' ? '🔭 trending (daily)' : '🆕 new') + (w.facts.scoutTip ? ' · 📰' : '') + '</td><td class="nw">$' + Math.round(w.facts.liquidityUsd / 1000) + 'k</td><td class="nw">' + (w.facts.poolAgeHours < 48 ? w.facts.poolAgeHours.toFixed(1) + 'h' : Math.round(w.facts.poolAgeHours / 24) + 'd') + '</td><td>' + (w.facts.holderCount ?? '?') + '</td><td>' + (w.facts.topHolderPct ?? '?') + '%</td><td class="nw">' + (w.facts.buyTaxPct ?? '?') + ' / ' + (w.facts.sellTaxPct ?? '?') + '%</td><td>−' + (w.facts.roundTripLossPct ?? '?') + '%</td></tr>').join("")
       : '<tr><td class="muted">No coins have passed every check yet. That\'s normal: most new coins fail.</td></tr>';
     $("rej").innerHTML = dc.rejections.length
       ? dc.rejections.map((r) => '<tr><td class="nw">' + time(r.time) + '</td><td class="nw">' + esc(r.token) + '</td><td class="muted">' + esc(r.reason) + '</td></tr>').join("")
       : '<tr><td class="muted">Nothing checked yet.</td></tr>';
+  }
+
+  const sco = d.scout;
+  $("scoutCard").style.display = sco.on ? "" : "none";
+  if (sco.on) {
+    $("scoutNote").textContent = (sco.lastRunAt ? "Last run " + Math.round((Date.now() - sco.lastRunAt) / 60000) + " min ago · " : "") + sco.note;
+    const b = sco.brief;
+    $("scoutBody").innerHTML = (b
+      ? '<div style="margin-bottom:6px"><b>Mood:</b> ' + esc(b.marketMood) + '</div>' +
+        Object.values(b.coins).map((c) => '<div>' + (c.newsRisk >= 0.6 ? '🔴' : c.sentiment > 0.3 ? '🟢' : '⚪️') + ' <b>' + esc(c.coin) + '</b> ' + esc(c.summary) + ' <span class="muted">risk ' + c.newsRisk + ' · sentiment ' + c.sentiment + '</span></div>').join("") +
+        (b.watch.length ? '<div style="margin-top:6px"><b>Suggested to Discovery:</b> ' + b.watch.map((w) => esc(w.symbol) + ' <span class="muted">(' + esc(w.why) + ')</span>').join(" · ") + '</div>' : '')
+      : '<div class="muted">No brief yet.</div>') +
+      (sco.headlines.length ? '<div class="muted" style="margin-top:8px">' + sco.headlines.map((h) => esc(h.source) + ': ' + esc(h.title)).join("<br>") + '</div>' : '');
   }
 
   const bt = d.backtest, br = bt.report;

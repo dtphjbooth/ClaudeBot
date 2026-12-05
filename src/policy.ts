@@ -6,7 +6,7 @@ import type { Config } from "./config.js";
 
 export type Decision = { action: "buy" | "sell" | "hold"; why: string };
 
-export function decide(trigger: Trigger, verdict: Verdict | null, cfg: Config, opts: { discovered?: boolean } = {}): Decision {
+export function decide(trigger: Trigger, verdict: Verdict | null, cfg: Config, opts: { discovered?: boolean; newsRisk?: number } = {}): Decision {
   if (trigger.kind === "hard_exit") return { action: "sell", why: trigger.reason };
   if (trigger.kind === "none") return { action: "hold", why: trigger.reason };
 
@@ -14,6 +14,9 @@ export function decide(trigger: Trigger, verdict: Verdict | null, cfg: Config, o
     // No answer from the AI means nothing passes.
     if (!verdict) return { action: "hold", why: "AI unavailable, entries need its confirmation" };
     if (verdict.data_problem > 0.5) return { action: "hold", why: `AI flagged a likely data problem (${verdict.data_problem})` };
+    // The Scout's news check: no buying into serious bad news (hacks, delistings, lawsuits...)
+    if (opts.newsRisk != null && opts.newsRisk > cfg.scoutMaxNewsRisk)
+      return { action: "hold", why: `Scout: news risk ${opts.newsRisk} > ${cfg.scoutMaxNewsRisk}` };
     if (opts.discovered) {
       if (verdict.rug_risk == null) return { action: "hold", why: "discovered coin: no rug-risk answer" };
       if (verdict.rug_risk > cfg.discoveryMaxRugRisk) return { action: "hold", why: `discovered coin: rug risk ${verdict.rug_risk} > ${cfg.discoveryMaxRugRisk}` };
@@ -44,6 +47,7 @@ export function decide(trigger: Trigger, verdict: Verdict | null, cfg: Config, o
   if (verdict.data_problem > 0.5) return { action: "sell", why: "AI flagged a likely data problem while holding, flattening" };
   const wantsOut =
     (verdict.action === "sell" && verdict.action_confidence >= cfg.minSellConfidence) ||
+    (opts.newsRisk != null && opts.newsRisk >= cfg.scoutExitNewsRisk && verdict.action !== "buy") ||
     verdict.trend_exhausted >= 0.7 ||
     verdict.regime === "trending_down";
   return wantsOut ? { action: "sell", why: `exit confirmed: ${trigger.reason}` } : { action: "hold", why: "AI judges trend intact" };

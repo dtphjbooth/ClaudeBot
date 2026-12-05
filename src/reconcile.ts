@@ -29,3 +29,17 @@ export function reconcile(
     lowGas: gasUsd < opts.minGasUsd,
   };
 }
+
+// Deposits and withdrawals (live): trades are accounted for, so any other change in the wallet's USDT of $1+ is you.
+// The first look at a wallet isn't a "change": what's there is recorded as the starting deposit instead.
+export function cashMove(lastQuote: number | null, quote: number, minUsd = 1): { first: boolean; move: number } {
+  if (lastQuote == null) return { first: true, move: 0 };
+  const diff = quote - lastQuote;
+  return { first: false, move: Math.abs(diff) >= minUsd ? diff : 0 };
+}
+
+// After a trade: the USDT gap between what the trade should have left and what's really there
+export function cashGapAfterTrade(before: number, quoteDelta: number, after: number, minUsd = 1): number {
+  const gap = after - (before + quoteDelta);
+  return Math.abs(gap) >= minUsd ? gap : 0;
+}

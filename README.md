@@ -57,6 +57,26 @@ Rejected coins are **benched by reason**: honeypots, high taxes and dangerous co
 
 Discovery is **on by default in paper mode and off by default in live mode**. Set `TOKEN_MODE=discover` to use it live.
 
+**Its own slot:** discovered coins use `DISCOVERY_MAX_POSITIONS` (default 1) on top of `MAX_POSITIONS`, so a discovery trade never blocks the main strategy.
+
+**Trend lane** (`DISCOVERY_TREND`): big, long-established BNB Chain coins that aren't on your list ($1M+ liquidity, $300k+ daily volume, pools 130+ days old). They pass the same contract and sell checks, then get **daily candles and the main strategy's own rules** (bear-market switch, trend entry, volatility exits). These coins can't be lab-tested (no Binance history), so each trade is **half a normal share**. Shown as 🔭 TRENDING COIN.
+
+## Scout (news agent, `SCOUT=true`)
+
+A separate agent with its own timer (every 30 min) and its own Claude call (Haiku by default, about a cent a run). It never trades. It reads CoinDesk, Cointelegraph and Decrypt headlines and writes a brief:
+
+- **market mood** in one line;
+- for each coin the bot trades, holds or watches that's in the news: **news risk** (0–1: hack, exploit, delisting, lawsuit, regulator, insolvency), **sentiment** and a one-line summary;
+- up to 5 coins **outside your list** that the news suggests are worth a look.
+
+The brief fuels the other agents: the **Analyst** (Claude's six questions) sees it with every decision; the **policy** blocks buys when news risk is above 0.6; a **held coin** rated 0.8+ gets an exit review; and **Discovery** looks the suggested coins up on BNB Chain (they still go through every safety check). If nothing new has been published, it skips the AI call. `/news` in Telegram and the dashboard's Scout panel show the latest brief. Headlines are treated as untrusted data.
+
+## Cash, deposits and the daily limit
+
+- **Adding money:** in live mode just send USDT to the bot wallet. The bot spots it within the hour (or at the next buy), tells you on Telegram, and spends it: trade sizes are a share of the whole account. Deposits and withdrawals are tracked separately, so they never show up as profit or loss. In paper mode use `/deposit 100` or `/withdraw 50`.
+- **Daily loss limit:** `DAILY_LOSS_LIMIT_PCT=5` stops buying for the rest of the day after losing 5% of the account value it had at the start of the day (it grows with deposits and profits).
+- **Losing streak:** buying halts after `MAX_CONSECUTIVE_LOSSES=6` losses in a row and resumes the next day (trend following loses about 3 trades in 4, so this is normal; the lab works the same way).
+
 ## Wallet check (live mode)
 
 At startup (once prices are in) and every hour, the bot compares the wallet's real balances with what it remembers:

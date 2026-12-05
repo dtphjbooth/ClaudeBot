@@ -8,6 +8,7 @@ export type RiskResult = { ok: true } | { ok: false; rule: string };
 export interface TradeProposal {
   side: "buy" | "sell";
   asset?: string; // which coin (for the one-position-per-coin rule)
+  discovered?: boolean; // a discovered coin: uses the discovery slot(s), not the main ones
   usdValue: number;
   quotedPrice: number; // effective price from the on-chain quote
   gasUsd: number;
@@ -23,6 +24,11 @@ const intervalSec = (i: string) => {
   const n = parseInt(i, 10);
   return i.endsWith("m") ? n * 60 : i.endsWith("h") ? n * 3600 : i.endsWith("d") ? n * 86400 : n;
 };
+
+// Today's loss limit in $: a % of the start-of-day account value, or the fixed $ limit if that's unknown or turned off
+export function dailyLimitUsd(s: BotState, cfg: Config): number {
+  return cfg.dailyLossLimitPct > 0 && s.dayStartEquityUsd && s.dayStartEquityUsd > 0 ? (s.dayStartEquityUsd * cfg.dailyLossLimitPct) / 100 : cfg.dailyLossLimitUsd;
+}
 
 export function checkRisk(p: TradeProposal, s: BotState, snap: Snapshot, cfg: Config): RiskResult {
   if (cfg.killSwitch) return { ok: false, rule: "KILL_SWITCH is on" };
@@ -48,14 +54,17 @@ export function checkRisk(p: TradeProposal, s: BotState, snap: Snapshot, cfg: Co
   if (p.gasUsd > cfg.maxGasUsd) return { ok: false, rule: `gas $${p.gasUsd.toFixed(2)} > max $${cfg.maxGasUsd}` };
 
   if (s.haltedReason) return { ok: false, rule: `desk halted: ${s.haltedReason}` };
-  if (s.positions.length >= cfg.maxPositions) return { ok: false, rule: `already holding ${s.positions.length} coins (MAX_POSITIONS=${cfg.maxPositions})` };
+  // Main coins and discovered coins have separate slots, so discovery never blocks the main strategy
+  const disc = s.positions.filter((x) => x.assetInfo?.discovered).length, main = s.positions.length - disc;
+  if (p.discovered && disc >= cfg.discoveryMaxPositions) return { ok: false, rule: `discovery slot full (DISCOVERY_MAX_POSITIONS=${cfg.discoveryMaxPositions})` };
+  if (!p.discovered && main >= cfg.maxPositions) return { ok: false, rule: `already holding ${main} coins (MAX_POSITIONS=${cfg.maxPositions})` };
   if (p.asset && s.positions.some((x) => x.asset === p.asset)) return { ok: false, rule: `already holding ${p.asset}` };
   if (p.usdValue > (p.maxTradeUsd ?? cfg.maxTradeUsd) + 0.01) return { ok: false, rule: `trade $${p.usdValue.toFixed(2)} > trade limit` };
   if (p.usdValue > cfg.maxPositionUsd) return { ok: false, rule: "MAX_POSITION_USD" };
   // Minimum size (discovered coins have a small cap of their own, so their minimum is half that cap)
   const minUsd = Math.max(5, Math.min(cfg.minTradeUsd, (p.maxTradeUsd ?? Infinity) * 0.5));
   if (p.usdValue < minUsd) return { ok: false, rule: `trade $${p.usdValue.toFixed(2)} under the $${minUsd} minimum` };
-  if (-s.realizedPnlTodayUsd >= cfg.dailyLossLimitUsd) return { ok: false, rule: "daily loss limit reached" };
+  if (-s.realizedPnlTodayUsd >= dailyLimitUsd(s, cfg)) return { ok: false, rule: `daily loss limit reached ($${dailyLimitUsd(s, cfg).toFixed(2)})` };
   if (s.tradesToday >= cfg.maxTradesPerDay) return { ok: false, rule: "MAX_TRADES_PER_DAY reached" };
   if (s.consecutiveLosses >= cfg.maxConsecutiveLosses) return { ok: false, rule: `${s.consecutiveLosses} losses in a row` };
   if (Date.now() - s.lastTradeAt < cfg.tradeCooldownSec * 1000) return { ok: false, rule: "trade cooldown" };
@@ -74,7 +83,7 @@ export function checkRisk(p: TradeProposal, s: BotState, snap: Snapshot, cfg: Co
 export function recordClose(s: BotState, pnlUsd: number, cfg: Config): string | null {
   s.realizedPnlTodayUsd += pnlUsd;
   s.consecutiveLosses = pnlUsd < 0 ? s.consecutiveLosses + 1 : 0;
-  if (-s.realizedPnlTodayUsd >= cfg.dailyLossLimitUsd) s.haltedReason = `daily loss limit hit ($${s.realizedPnlTodayUsd.toFixed(2)})`;
+  if (-s.realizedPnlTodayUsd >= dailyLimitUsd(s, cfg)) s.haltedReason = `daily loss limit hit ($${s.realizedPnlTodayUsd.toFixed(2)})`;
   else if (s.consecutiveLosses >= cfg.maxConsecutiveLosses) s.haltedReason = `${s.consecutiveLosses} losing trades in a row`;
   return s.haltedReason;
 }

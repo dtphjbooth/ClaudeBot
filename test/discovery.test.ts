@@ -32,6 +32,8 @@ const specs = [
   { n: 11, sym: "SLEEPY", age: 2000, liq: 2_000_000, vol: 30_000, h24: 720_000, buyers: 80, sellers: 60, ch: 0.4 },
   { n: 12, sym: "SPIKER", age: 2000, liq: 2_000_000, vol: 100_000, h24: 720_000, buyers: 120, sellers: 90, ch: 3.1 },
   { n: 13, sym: "SMALLPROXY", age: 2000, liq: 300_000, vol: 80_000, h24: 400_000, buyers: 80, sellers: 60, ch: 5 },
+  // Trend lane: big, long-established coin, not spiking (checked later on daily candles)
+  { n: 14, sym: "BIGTREND", age: 4000, liq: 3_000_000, vol: 30_000, h24: 900_000, buyers: 80, sellers: 60, ch: 0.4 },
 ];
 const gtPools = {
   data: specs.map((p) => ({
@@ -63,11 +65,16 @@ const goplus = (n: number) => {
   if (n === 9) base.is_mintable = "1";
   if (n === 12) Object.assign(base, { is_proxy: "1", is_mintable: "1", holder_count: "20000" }); // bridged token: issuer can upgrade/mint
   if (n === 13) base.is_proxy = "1";
+  if (n === 14) Object.assign(base, { is_proxy: "1", holder_count: "50000" });
   return base;
 };
 (globalThis as any).fetch = async (url: string) => {
   const json = (b: unknown) => ({ ok: true, status: 200, json: async () => b });
   if (url.includes("geckoterminal") && url.includes("/networks/bsc/")) return json(gtPools); // new, trending and top pools
+  if (url.includes("geckoterminal") && url.includes("/search/pools")) {
+    searched.push(new URL(url).searchParams.get("query")!);
+    return json(gtPools);
+  }
   if (url.includes("gopluslabs")) {
     const a = url.split("contract_addresses=")[1].toLowerCase();
     return json({ code: 1, result: { [a]: goplus(parseInt(a, 16)) } });
@@ -75,6 +82,7 @@ const goplus = (n: number) => {
   if (url.includes("honeypot.is")) return json({ simulationSuccess: true, honeypotResult: { isHoneypot: false }, summary: { risk: "low" } });
   throw new Error("unexpected url " + url);
 };
+const searched: string[] = [];
 const fakeExec: any = {
   quote: async (_a: any, side: string, amt: number) =>
     side === "buy"
@@ -84,13 +92,19 @@ const fakeExec: any = {
 
 const dir = fs.mkdtempSync("/tmp/disc-");
 const store = new Store(dir, 200, true);
-const d = new Discovery({ ...cfg, discoveryMaxChecksPerRefresh: 10 }, fakeExec, store);
+const d = new Discovery({ ...cfg, discoveryMaxChecksPerRefresh: 10 }, fakeExec, store, () => [{ symbol: "BIGTREND", why: "listed on a major exchange" }, { symbol: "NOPE", why: "x" }]);
 (d as any).gt = async (path: string) => (await (globalThis as any).fetch("https://api.geckoterminal.com" + path)).json(); // skip rate-limit wait
 await d.refresh(600);
 
 const why = (sym: string) => d.rejections.find((r) => r.token.startsWith(sym))?.reason ?? "(not rejected)";
-assert.deepEqual([...d.watch.values()].map((w) => w.asset.symbol).sort(), ["GOOD", "SPIKER"]);
-console.log("✓ the clean new coin and the spiking established coin reach the watchlist");
+assert.deepEqual([...d.watch.values()].map((w) => w.asset.symbol).sort(), ["BIGTREND", "GOOD", "SPIKER"]);
+console.log("✓ the clean new coin, the spiking established coin and the big trending candidate reach the watchlist");
+const big = [...d.watch.values()].find((w) => w.asset.symbol === "BIGTREND")!;
+assert.equal(big.facts.lane, "trend");
+assert.equal(big.asset.feedSymbol, `gtd:${addr(1014)}`, "trend-lane coins are read on daily candles");
+assert.equal(big.facts.scoutTip, "listed on a major exchange", "the Scout's reason travels with the coin");
+assert.deepEqual(searched.sort(), ["BIGTREND", "NOPE"], "Discovery looked up the Scout's suggestions");
+console.log("✓ trend lane: big established coin on daily candles, found via the Scout's tip");
 assert.equal([...d.watch.values()].find((w) => w.asset.symbol === "SPIKER")!.facts.lane, "mover");
 console.log("✓ SPIKER is in the movers lane, allowed despite issuer upgrade/mint rights (big, widely held)");
 for (const [sym, expect] of [["BABY", /too new/], ["THIN", /liquidity/], ["QUIET", /volume/], ["TRAP", /nobody selling/], ["HONEY", /honeypot/], ["TAXED", /tax too high/], ["WHALE", /one wallet/], ["MINTY", /mint/], ["PUMPED", /too late/], ["SLEEPY", /not moving/], ["SMALLPROXY", /upgradeable/]] as const) {
@@ -120,6 +134,10 @@ const t0 = Math.floor(Date.now() / 60000) * 60 - 600;
 const filled = fillMinutes([[t0 + 300, 1, 1, 1, 1.2, 5], [t0, 1, 1, 1, 1, 3]]);
 assert.equal(filled.length, 6); assert.equal(filled[3].close, 1); assert.equal(filled[3].volume, 0); assert.equal(filled[5].close, 1.2);
 console.log("✓ missing minutes are filled flat with zero volume");
+const d0 = Math.floor(Date.now() / 86_400_000) * 86_400 - 5 * 86_400;
+const days = fillMinutes([[d0, 1, 1, 1, 1, 3], [d0 + 2 * 86_400, 1, 1, 1, 2, 3]], 86_400_000);
+assert.equal(days.length, 3); assert.equal(days[1].volume, 0);
+console.log("✓ missing days are filled the same way for daily candles");
 
 // Policy and risk for discovered coins
 const v: any = { regime: "trending_up", buying_pressure_building: 0.8, setup_score: 2, trend_exhausted: 0.2, action: "buy", action_confidence: 0.7, data_problem: 0.05, reasons: {} };
@@ -129,7 +147,7 @@ assert.equal(decide(trig, { ...v, rug_risk: 0.6 }, cfg, { discovered: true }).ac
 assert.equal(decide(trig, v, cfg, { discovered: true }).action, "hold");
 console.log("✓ discovered coins need a low rug-risk answer from Claude");
 const snap: any = { price: 0.5, data_age_sec: 900 };
-const st: any = { positions: [], realizedPnlTodayUsd: 0, tradesToday: 0, consecutiveLosses: 0, lastTradeAt: 0, haltedReason: null, paused: false };
+const st: any = { positions: [], dayStartEquityUsd: 200, realizedPnlTodayUsd: 0, tradesToday: 0, consecutiveLosses: 0, lastTradeAt: 0, haltedReason: null, paused: false };
 assert.equal(checkRisk({ side: "buy", usdValue: 15, quotedPrice: 0.5, gasUsd: 0.02, feePct: 0.25, isProtectiveExit: false, maxTradeUsd: 15, targetPct: 8, maxDataAgeSec: 150 }, st, snap, cfg).ok, false);
 assert.equal(checkRisk({ side: "sell", usdValue: 15, quotedPrice: 0.4, gasUsd: 0.02, feePct: 0.25, isProtectiveExit: true }, st, snap, cfg).ok, true);
 console.log("✓ a coin nobody has traded for 15 min can't be bought, but a sell is never blocked by stale data");

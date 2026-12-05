@@ -8,7 +8,11 @@
 //                 MOVERS (older coins): bigger liquidity, and must be spiking now (price up or volume surge)
 //   3. Facts      GoPlus contract flags + holders, honeypot.is buy/sell sim (one call each)
 //   4. Pool math  PancakeSwap v3 route exists, price matches, round trip    (on-chain quotes)
-//   5. Watch      survivors get 1-minute candles and go through the normal triggers -> AI (+ rug question) -> risk
+//                 TREND (DISCOVERY_TREND): big, long-established coins outside your list (deep liquidity, 130+ days)
+//                 that are checked on DAILY candles with the main strategy's own rules
+//                 Coins the Scout agent suggests from the news are looked up on BNB Chain and join the same lanes
+//   5. Watch      survivors get candles (1-minute for new/mover, daily for trend) and go through the normal
+//                 triggers -> AI (+ rug question) -> risk. Discovered coins use their own slot(s) (DISCOVERY_MAX_POSITIONS)
 import type { Asset, Config, TokenInfo } from "./config.js";
 import type { Candle } from "./market.js";
 import type { Executor } from "./executor.js";
@@ -18,7 +22,8 @@ const GT = "https://api.geckoterminal.com/api/v2";
 const FOREVER = -1;
 
 export interface TokenFacts {
-  lane: "new" | "mover"; // a young coin, or an established coin that's spiking
+  lane: "new" | "mover" | "trend"; // a young coin, an established coin that's spiking, or a big coin checked for a daily trend
+  scoutTip?: string; // why the Scout agent suggested it (from the news)
   liquidityUsd: number;
   poolAgeHours: number;
   volume1hUsd: number;
@@ -59,11 +64,13 @@ export class Discovery {
   lastRefreshAt = 0;
   lastRefreshNote = "not run yet";
   private lastGtCall = 0;
+  private scoutLookups = new Map<string, number>(); // symbol -> when it was last looked up
 
   constructor(
     private cfg: Config,
     private exec: Executor,
     private store: Store,
+    private scoutTips: () => { symbol: string; why: string }[] = () => [],
   ) {}
 
   private known(addr: string) {
@@ -123,11 +130,27 @@ export class Discovery {
         this.store.journal({ event: "data_error", feed: "geckoterminal", error: (e as Error).message });
       }
     }
+    // Coins the Scout suggested from the news: look each up on BNB Chain (at most 3 per refresh, each at most every 6h)
+    const tips = this.scoutTips().filter((t) => Date.now() - (this.scoutLookups.get(t.symbol) ?? 0) > 6 * 3_600_000).slice(0, 3);
+    for (const t of tips) {
+      this.scoutLookups.set(t.symbol, Date.now());
+      try {
+        const j = await this.gt(`/search/pools?query=${encodeURIComponent(t.symbol)}&network=bsc&include=base_token,quote_token,dex`);
+        const found = parsePools(j, (a) => this.known(a)).filter((p) => p.token.symbol.toUpperCase() === t.symbol);
+        for (const p of found) p.facts.scoutTip = t.why;
+        pools.push(...found);
+        this.store.journal({ event: "scout_lookup", symbol: t.symbol, pools: found.length });
+      } catch (e) {
+        this.store.journal({ event: "data_error", feed: "geckoterminal search", error: (e as Error).message });
+      }
+    }
     // De-duplicate by token, keep the most liquid pool
     const byToken = new Map<string, PoolInfo>();
     for (const p of pools) {
       const k = p.token.address.toLowerCase();
+      const tip = byToken.get(k)?.facts.scoutTip ?? p.facts.scoutTip;
       if (!byToken.has(k) || byToken.get(k)!.facts.liquidityUsd < p.facts.liquidityUsd) byToken.set(k, p);
+      if (tip) byToken.get(k)!.facts.scoutTip = tip;
     }
 
     const c = this.cfg;
@@ -140,9 +163,22 @@ export class Discovery {
       const f = p.facts;
       checked++;
       // Free cut: facts already in hand. Short benches, because these can change.
-      f.lane = f.poolAgeHours > c.discoveryMaxPoolAgeDays * 24 ? "mover" : "new";
-      const minLiq = f.lane === "mover" ? c.discoveryMoverMinLiquidityUsd : c.discoveryMinLiquidityUsd;
       const spiking = f.priceChange1hPct >= c.discoveryMoverMinChange1hPct || f.volumeSpike >= c.discoveryMoverVolumeSpike;
+      const trendCandidate =
+        c.discoveryTrend &&
+        f.poolAgeHours >= c.discoveryTrendMinPoolAgeDays * 24 &&
+        f.liquidityUsd >= c.discoveryTrendMinLiquidityUsd &&
+        f.volume24hUsd >= c.discoveryTrendMinVolume24hUsd;
+      f.lane = f.poolAgeHours <= c.discoveryMaxPoolAgeDays * 24 ? "new" : spiking || !trendCandidate ? "mover" : "trend";
+      if (f.lane === "trend") {
+        // Big established coin: the daily-trend rules decide later; here just the basics
+        if (f.buyers1h >= c.discoveryMinTraders1h && f.buyers1h / Math.max(f.sellers1h, 1) > 8)
+          this.bench(addr, label, `almost nobody selling (${f.buyers1h} buyers / ${f.sellers1h} sellers): honeypot pattern`, 24);
+        else if (f.priceChange24hPct < -15) this.bench(addr, label, `falling hard (${f.priceChange24hPct}% in 24h)`, 12);
+        else survivors.push(p);
+        continue;
+      }
+      const minLiq = f.lane === "mover" ? c.discoveryMoverMinLiquidityUsd : c.discoveryMinLiquidityUsd;
       if (f.lane === "new" && f.poolAgeHours < c.discoveryMinPoolAgeHours) this.bench(addr, label, `too new (${f.poolAgeHours.toFixed(1)}h old)`, 1);
       else if (f.liquidityUsd < minLiq) this.bench(addr, label, `liquidity $${Math.round(f.liquidityUsd)} < $${minLiq}`, 2);
       else if (f.volume1hUsd < c.discoveryMinVolume1hUsd) this.bench(addr, label, `1h volume $${Math.round(f.volume1hUsd)} < $${c.discoveryMinVolume1hUsd}`, 1);
@@ -162,18 +198,33 @@ export class Discovery {
     const rank = (p: PoolInfo) => p.facts.volume1hUsd * Math.max(1, p.facts.volumeSpike) * (1 + Math.max(0, p.facts.priceChange1hPct) / 20);
     survivors.sort((a, b) => rank(b) - rank(a));
     let added = 0;
-    for (const p of survivors.slice(0, c.discoveryMaxChecksPerRefresh)) {
-      if (this.watch.size >= c.discoveryMaxWatch) break;
+    const fast = survivors.filter((p) => p.facts.lane !== "trend");
+    const fastWatched = () => [...this.watch.values()].filter((w) => w.facts.lane !== "trend").length;
+    for (const p of fast.slice(0, c.discoveryMaxChecksPerRefresh)) {
+      if (fastWatched() >= c.discoveryMaxWatch) break;
+      if (await this.safetyCheck(p, nativeUsd)) added++;
+    }
+    // Trend lane: Scout tips first, then the deepest, busiest pools
+    const trend = survivors
+      .filter((p) => p.facts.lane === "trend")
+      .sort((a, b) => Number(!!b.facts.scoutTip) - Number(!!a.facts.scoutTip) || b.facts.volume24hUsd - a.facts.volume24hUsd);
+    const trendWatched = () => [...this.watch.values()].filter((w) => w.facts.lane === "trend").length;
+    for (const p of trend.slice(0, c.discoveryMaxChecksPerRefresh)) {
+      if (trendWatched() >= c.discoveryTrendMaxWatch) break;
       if (await this.safetyCheck(p, nativeUsd)) added++;
     }
     // Drop watched coins that have been around too long without a trade
     for (const [k, w] of this.watch) {
-      const maxAgeH = w.facts.lane === "mover" ? 2 : 6; // a spike that hasn't triggered within 2h has probably passed
-      if (Date.now() - w.addedAt > maxAgeH * 3_600_000) this.watch.delete(k);
+      // A spike that hasn't triggered within 2h has probably passed; a daily trend gets a day, then a day's rest
+      const maxAgeH = w.facts.lane === "mover" ? 2 : w.facts.lane === "trend" ? 24 : 6;
+      if (Date.now() - w.addedAt > maxAgeH * 3_600_000) {
+        if (w.facts.lane === "trend") this.bench(w.asset.address, w.asset.name, "watched for a day, no daily trend signal", 24);
+        else this.watch.delete(k);
+      }
     }
     this.store.save();
-    const movers = survivors.filter((p) => p.facts.lane === "mover").length;
-    this.lastRefreshNote = `${byToken.size} coins seen, ${checked} checked, ${survivors.length} passed the free cut (${survivors.length - movers} new, ${movers} movers), ${added} added to watch`;
+    const movers = survivors.filter((p) => p.facts.lane === "mover").length, trends = survivors.filter((p) => p.facts.lane === "trend").length;
+    this.lastRefreshNote = `${byToken.size} coins seen${tips.length ? ` (incl. Scout tips: ${tips.map((t) => t.symbol).join(", ")})` : ""}, ${checked} checked, ${survivors.length} passed the free cut (${survivors.length - movers - trends} new, ${movers} movers, ${trends} trend), ${added} added to watch`;
     this.store.journal({ event: "discovery_refresh", note: this.lastRefreshNote, watching: [...this.watch.values()].map((w) => w.asset.name) });
   }
 
@@ -202,7 +253,7 @@ export class Discovery {
     // Established, widely held coins (bridged and big-project tokens) are often upgradeable or mintable by their issuer.
     // For those, only the features that let an owner trap or rob holders are deal-breakers.
     const holdersNow = g.holder_count ? Number(g.holder_count) : 0;
-    const established = f.lane === "mover" && f.liquidityUsd >= c.discoveryEstablishedLiquidityUsd && holdersNow >= c.discoveryEstablishedHolders;
+    const established = f.lane !== "new" && f.liquidityUsd >= c.discoveryEstablishedLiquidityUsd && holdersNow >= c.discoveryEstablishedHolders;
     const alwaysBad = [
       ["owner_change_balance", "owner can change balances"],
       ["hidden_owner", "hidden owner"],
@@ -218,7 +269,7 @@ export class Discovery {
       ["is_blacklisted", "has a blacklist"],
     ] as const;
     for (const [k, why] of [...alwaysBad, ...(established ? [] : badIfSmall)]) {
-      if (flag(k)) return this.bench(addr, label, why, f.lane === "mover" ? 24 : FOREVER), false;
+      if (flag(k)) return this.bench(addr, label, why, f.lane !== "new" ? 24 : FOREVER), false;
     }
     const buyTax = g.buy_tax === "" || g.buy_tax == null ? null : Number(g.buy_tax) * 100;
     const sellTax = g.sell_tax === "" || g.sell_tax == null ? null : Number(g.sell_tax) * 100;
@@ -247,15 +298,17 @@ export class Discovery {
     }
 
     // Pool math: a PancakeSwap v3 route must exist, agree with the market price, and not eat too much on a round trip
-    const asset: Asset = { ...p.token, name: `${p.token.symbol.slice(0, 10)}·${addr.slice(2, 6)}`, feedSymbol: `gt:${p.pool}`, discovered: true };
+    // Trend-lane coins are read on daily candles ("gtd:"), the others on 1-minute candles ("gt:")
+    const asset: Asset = { ...p.token, name: `${p.token.symbol.slice(0, 10)}·${addr.slice(2, 6)}`, feedSymbol: `${f.lane === "trend" ? "gtd" : "gt"}:${p.pool}`, discovered: true };
+    const testUsd = f.lane === "trend" ? Math.max(c.discoveryMaxTradeUsd, 100) : c.discoveryMaxTradeUsd;
     let roundTripLossPct: number;
     try {
-      const buy = await this.exec.quote(asset, "buy", c.discoveryMaxTradeUsd, nativeUsd);
+      const buy = await this.exec.quote(asset, "buy", testUsd, nativeUsd);
       const off = Math.abs(buy.price - p.priceUsd) / p.priceUsd;
       if (off > 0.05) return this.bench(addr, label, `on-chain price ${(off * 100).toFixed(1)}% away from market`, 2), false;
       const coins = Number(buy.amountOut) / 10 ** asset.decimals;
       const sell = await this.exec.quote(asset, "sell", coins * 0.999, nativeUsd);
-      roundTripLossPct = (1 - sell.usdValue / c.discoveryMaxTradeUsd) * 100;
+      roundTripLossPct = (1 - sell.usdValue / testUsd) * 100;
       if (roundTripLossPct > c.discoveryMaxRoundTripPct) return this.bench(addr, label, `round trip loses ${roundTripLossPct.toFixed(1)}%`, 6), false;
     } catch (e) {
       return this.bench(addr, label, `no usable PancakeSwap v3 route (${(e as Error).message.slice(0, 50)})`, 12), false;
@@ -268,17 +321,34 @@ export class Discovery {
   }
 
   // ---------- 5: candles for a watched or held coin ----------
-  async candles(pool: string, cacheSec: number): Promise<Candle[]> {
+  private heldCandles = new Map<string, { at: number; candles: Candle[] }>(); // for held coins no longer on the watchlist
+  async candles(pool: string, cacheSec: number, timeframe: "minute" | "day" = "minute"): Promise<Candle[]> {
     const w = [...this.watch.values()].find((x) => x.pool === pool);
     if (w?.candles && w.candlesAt && Date.now() - w.candlesAt < cacheSec * 1000) return w.candles;
-    const j = await this.gt(`/networks/bsc/pools/${pool}/ohlcv/minute?aggregate=1&limit=300&currency=usd`);
+    const held = this.heldCandles.get(pool);
+    if (!w && held && Date.now() - held.at < cacheSec * 1000) return held.candles;
+    const j = await this.gt(`/networks/bsc/pools/${pool}/ohlcv/${timeframe}?aggregate=1&limit=${timeframe === "day" ? 400 : 300}&currency=usd`);
     const list: number[][] = j?.data?.attributes?.ohlcv_list ?? [];
-    const candles = fillMinutes(list);
+    const candles = fillMinutes(list, timeframe === "day" ? 86_400_000 : 60_000);
+    if (!w) this.heldCandles.set(pool, { at: Date.now(), candles });
     if (w) {
       w.candles = candles;
       w.candlesAt = Date.now();
     }
     return candles;
+  }
+
+  // Current market price of a pool's coin (for the price-sanity check on daily-candle coins, whose last candle can be a day old)
+  async poolPrice(pool: string, tokenAddress: string): Promise<number | null> {
+    try {
+      const j = await this.gt(`/networks/bsc/pools/${pool}`);
+      const a = j?.data?.attributes ?? {};
+      const baseIsToken = String(j?.data?.relationships?.base_token?.data?.id ?? "").toLowerCase().endsWith(tokenAddress.toLowerCase());
+      const px = Number(baseIsToken ? a.base_token_price_usd : a.quote_token_price_usd);
+      return Number.isFinite(px) && px > 0 ? px : null;
+    } catch {
+      return null;
+    }
   }
 
   find(name: string): Asset | undefined {
@@ -355,7 +425,7 @@ export function parsePools(j: any, isKnown: (addr: string) => boolean): PoolInfo
 }
 
 // GeckoTerminal skips minutes with no trades: fill the gaps so indicators see a regular 1-minute series
-export function fillMinutes(list: number[][]): Candle[] {
+export function fillMinutes(list: number[][], stepMs = 60_000): Candle[] {
   const rows = list
     .map((r) => ({ t: Number(r[0]) * 1000, o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5] }))
     .filter((r) => Number.isFinite(r.t) && r.c > 0)
@@ -364,12 +434,12 @@ export function fillMinutes(list: number[][]): Candle[] {
   for (const r of rows) {
     const prev = out[out.length - 1];
     if (prev) {
-      for (let t = prev.openTime + 60_000; t < r.t; t += 60_000) {
-        out.push({ openTime: t, open: prev.close, high: prev.close, low: prev.close, close: prev.close, volume: 0, closeTime: t + 59_999 });
+      for (let t = prev.openTime + stepMs; t < r.t; t += stepMs) {
+        out.push({ openTime: t, open: prev.close, high: prev.close, low: prev.close, close: prev.close, volume: 0, closeTime: t + stepMs - 1 });
       }
     }
-    out.push({ openTime: r.t, open: r.o, high: r.h, low: r.l, close: r.c, volume: r.v, closeTime: r.t + 59_999 });
+    out.push({ openTime: r.t, open: r.o, high: r.h, low: r.l, close: r.c, volume: r.v, closeTime: r.t + stepMs - 1 });
   }
-  // Only completed minutes
+  // Only completed candles
   return out.filter((c) => c.closeTime < Date.now());
 }

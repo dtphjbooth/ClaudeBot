@@ -199,9 +199,10 @@ export function loadConfig() {
     cashReservePct: num("CASH_RESERVE_PCT", 5), // % of the account always left in USDT
     maxTradeUsd: num("MAX_TRADE_USD", 1000),
     maxPositionUsd: num("MAX_POSITION_USD", 1000),
-    dailyLossLimitUsd: num("DAILY_LOSS_LIMIT_USD", 10),
+    dailyLossLimitPct: num("DAILY_LOSS_LIMIT_PCT", 5), // % of the account value at the start of the day (0 = use the $ limit below)
+    dailyLossLimitUsd: num("DAILY_LOSS_LIMIT_USD", 10), // used only when DAILY_LOSS_LIMIT_PCT=0
     maxTradesPerDay: num("MAX_TRADES_PER_DAY", 10),
-    maxConsecutiveLosses: num("MAX_CONSECUTIVE_LOSSES", 3),
+    maxConsecutiveLosses: num("MAX_CONSECUTIVE_LOSSES", 6), // trend following loses ~3 in 4: halts at this many in a row, clears the next day
     maxSlippagePct: num("MAX_SLIPPAGE_PCT", 0.5),
     maxPriceImpactPct: num("MAX_PRICE_IMPACT_PCT", 0.5),
     tradeCooldownSec: num("TRADE_COOLDOWN_SEC", 180),
@@ -257,6 +258,27 @@ export function loadConfig() {
     discoveryEstablishedLiquidityUsd: num("DISCOVERY_ESTABLISHED_LIQUIDITY_USD", 1_000_000), // big + widely held coins get relaxed
     discoveryEstablishedHolders: num("DISCOVERY_ESTABLISHED_HOLDERS", 5_000), // contract rules (issuer upgrade/mint allowed)
     discoveryMaxChecksPerRefresh: num("DISCOVERY_MAX_CHECKS_PER_REFRESH", 4),
+    // Discovered coins get their own slot(s), on top of MAX_POSITIONS, so they never block the main strategy
+    discoveryMaxPositions: num("DISCOVERY_MAX_POSITIONS", 1),
+    // TREND lane: established BNB Chain coins outside your list that start a DAILY trend (same rules as the main coins).
+    // Not lab-tested (no history for these coins), so trades are a fraction of a normal share.
+    discoveryTrend: bool("DISCOVERY_TREND", true),
+    discoveryTrendMinLiquidityUsd: num("DISCOVERY_TREND_MIN_LIQUIDITY_USD", 1_000_000),
+    discoveryTrendMinVolume24hUsd: num("DISCOVERY_TREND_MIN_VOLUME_24H_USD", 300_000),
+    discoveryTrendMinPoolAgeDays: num("DISCOVERY_TREND_MIN_POOL_AGE_DAYS", 130), // needs 120+ daily candles
+    discoveryTrendMaxWatch: num("DISCOVERY_TREND_MAX_WATCH", 5),
+    discoveryTrendSizeFactor: num("DISCOVERY_TREND_SIZE_FACTOR", 0.5), // × a normal share of the account
+
+    // SCOUT: a separate agent that reads crypto news on its own timer and writes a brief the other agents use
+    scout: bool("SCOUT", true),
+    scoutIntervalMin: num("SCOUT_INTERVAL_MIN", 30),
+    scoutModel: str("SCOUT_MODEL", "claude-haiku-5-5"), // cheap and fast: it summarises, it never trades
+    scoutFeeds: str(
+      "SCOUT_FEEDS",
+      "https://www.coindesk.com/arc/outboundfeeds/rss/,https://cointelegraph.com/rss,https://decrypt.co/feed",
+    ).split(",").map((x) => x.trim()).filter(Boolean),
+    scoutMaxNewsRisk: num("SCOUT_MAX_NEWS_RISK", 0.6), // no buying a coin the Scout rates riskier than this
+    scoutExitNewsRisk: num("SCOUT_EXIT_NEWS_RISK", 0.8), // a held coin rated this risky gets an exit review by the Analyst
 
     // Confirmation for "trend ended" sells: candles in a row closing below the 21-period average (1 = no extra wait)
     exitConfirmBars: num("EXIT_CONFIRM_BARS", 2),
