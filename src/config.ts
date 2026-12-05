@@ -245,6 +245,10 @@ export function loadConfig() {
     // Economics: round-trip fees + gas must be under this fraction of the take-profit target
     maxCostVsTarget: num("MAX_COST_VS_TARGET", 0.5),
 
+    // Live-mode wallet check (startup + hourly)
+    reconcileMinUsd: num("RECONCILE_MIN_USD", 2), // ignore dust below this
+    minGasUsd: num("MIN_GAS_USD", 1), // warn when the wallet's BNB for gas falls below this
+
     // Backtest cost assumptions, per side of each trade
     backtestFeePct: num("BACKTEST_FEE_PCT", 0.1),
     backtestSlippagePct: num("BACKTEST_SLIPPAGE_PCT", 0.05),

@@ -13,6 +13,7 @@ import { Telegram } from "./telegram.js";
 import { calibrationReport } from "./calibration.js";
 import { startDashboard } from "./dashboard.js";
 import { Discovery } from "./discovery.js";
+import { reconcile } from "./reconcile.js";
 import { runBacktest, formatReport, type BacktestReport } from "./backtest.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -63,6 +64,53 @@ let lastTickAt = 0;
 let lastTickNote = "not run yet";
 let pendingTestBuy: string | null = null; // set by /testbuy, handled on the next check
 let backtestRunning = false;
+let lastReconcileAt = 0;
+
+// Live mode: compare the real wallet with the bot's memory. Runs after the first price check, then hourly.
+async function reconcileWallet() {
+  if (cfg.mode !== "live") return;
+  lastReconcileAt = Date.now();
+  try {
+    const st = s();
+    const coins = [...activeAssets];
+    if (st.position?.assetInfo && !coins.some((a) => a.name === st.position!.asset)) coins.push(st.position.assetInfo);
+    const holdings = [];
+    for (const a of coins) {
+      const b = await exec.balances(st, a);
+      if (b.base > 0) holdings.push({ coin: a.name, amount: b.base, usd: b.base * (lastPrice[a.name] ?? 0) });
+    }
+    const nativeWei = await exec.pub.getBalance({ address: exec.address });
+    const gasUsd = (Number(nativeWei) / 1e18) * nativeUsd;
+    const r = reconcile(holdings, st.position, gasUsd, { minUsd: cfg.reconcileMinUsd, minGasUsd: cfg.minGasUsd });
+    store.journal({ event: "reconcile", holdings, gasUsd, result: r });
+
+    if (r.positionGone) {
+      const was = st.position!;
+      st.position = null;
+      store.save();
+      await tg.send(
+        `⚠️ Wallet check: the bot thought it held ${was.baseAmount.toPrecision(5)} ${was.asset}, but the wallet has almost none. ` +
+          `Was it sold in MetaMask? The bot has stopped tracking it (no profit/loss recorded for it).`,
+      );
+    } else if (r.positionShort) {
+      const h = holdings.find((x) => x.coin === st.position!.asset)!;
+      st.position!.baseAmount = h.amount;
+      store.save();
+      await tg.send(`⚠️ Wallet check: less ${h.coin} in the wallet than expected. Now tracking the ${h.amount.toPrecision(5)} that's really there.`);
+    }
+    if (r.untracked.length) {
+      const list = r.untracked.map((h) => `• ${h.coin}: ${h.amount.toPrecision(5)} (~$${h.usd.toFixed(2)})`).join("\n");
+      await tg.send(
+        `⚠️ Wallet check: coins in the bot wallet that it is NOT managing (no stop loss on them):\n${list}\n\n` +
+          `If the bot lost track after a redeploy (storage missing), send /adopt COIN to protect one with the normal stop loss, target and trailing stop from today's price. ` +
+          `Otherwise sell them in MetaMask.`,
+      );
+    }
+    if (r.lowGas) await tg.send(`⛽ Low gas: the bot wallet has ~$${gasUsd.toFixed(2)} of ${cfg.chain.nativeSymbol}. Top up a few dollars or trades and stop-loss sells will fail.`);
+  } catch (e) {
+    store.journal({ event: "error", where: "reconcile", error: (e as Error).message });
+  }
+}
 const backtestFile = path.join(cfg.dataDir, "backtest.json");
 const lastBacktest = (): BacktestReport | null => {
   try {
@@ -183,6 +231,30 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
       void startBacktest(days);
       return `📊 Backtest started: ${days} days of 1-minute prices for ${activeAssets.length} coins. Downloading and replaying takes a few minutes; results will arrive here and on the dashboard. Trading carries on as normal.`;
     }
+    case "/adopt": {
+      if (cfg.mode !== "live") return "/adopt is for live mode (paper holdings are always tracked).";
+      if (s().position) return `Already managing ${s().position!.asset}. One position at a time: sell or wait for it to close first.`;
+      const coin = (arg ?? "").toUpperCase();
+      const asset = activeAssets.find((a) => a.name === coin);
+      if (!asset) return `Usage: /adopt COIN (one of ${activeAssets.map((a) => a.name).join(", ")})`;
+      const price = lastPrice[coin];
+      if (!price) return "No price for that coin yet. Try again in a minute.";
+      const b = await exec.balances(s(), asset);
+      if (b.base * price < 1) return `The wallet holds almost no ${coin}.`;
+      s().position = {
+        asset: coin,
+        setup: "adopted",
+        assetInfo: asset,
+        entryPrice: price,
+        peakPrice: price,
+        baseAmount: b.base,
+        costUsd: b.base * price,
+        openedAt: new Date().toISOString(),
+      };
+      store.save();
+      store.journal({ event: "adopt", asset: coin, amount: b.base, price });
+      return `🛡 Now managing ${b.base.toPrecision(5)} ${coin} from $${price.toPrecision(6)}: stop −${cfg.stopLossPct}%, target +${cfg.takeProfitPct}%, trailing after +${cfg.trailingStartPct}%. Profit/loss is measured from today's price (the real buy price is unknown).`;
+    }
     case "/calibration":
       return calibrationReport(store.journalPath, store.pricesFile, cfg.calibrationHorizonMin);
     case "/status": {
@@ -211,7 +283,7 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
       ].join("\n");
     }
     default:
-      return "Commands: /status /scan /discover /backtest DAYS /testbuy COIN /stop /resume /clearhalt /calibration /repin";
+      return "Commands: /status /scan /discover /backtest DAYS /testbuy COIN /adopt COIN /stop /resume /clearhalt /calibration /repin";
   }
 });
 
@@ -620,6 +692,8 @@ async function main() {
     try {
       await tick();
       tickErrors = 0;
+      // Live: wallet check once prices are known, then hourly
+      if (cfg.mode === "live" && Object.keys(lastPrice).length && Date.now() - lastReconcileAt > 3_600_000) await reconcileWallet();
     } catch (e) {
       tickErrors++;
       store.journal({ event: "error", error: (e as Error).message, consecutive: tickErrors });

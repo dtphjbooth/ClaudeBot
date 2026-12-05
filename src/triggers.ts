@@ -25,7 +25,8 @@ export function checkTriggers(snap: Snapshot, position: Position | null, cfg: Co
       return { kind: "hard_exit", reason: `trailing stop hit (${fromPeakPct.toFixed(2)}% from peak)` };
 
     // Dip buys are bought while EMAs point down, so trend-based soft exits don't apply: stops/targets manage them
-    if (position.setup === "dip" || position.setup === "test") return { kind: "none", reason: "holding a dip/test position, exits on stop/target only" };
+    if (position.setup === "dip" || position.setup === "test" || position.setup === "adopted")
+      return { kind: "none", reason: `holding a ${position.setup} position, exits on stop/target only` };
 
     // Softer signs the trend is ending: let the AI judge it
     if (snap.ema_stack === "bearish") return { kind: "exit_candidate", reason: "EMA stack turned bearish" };

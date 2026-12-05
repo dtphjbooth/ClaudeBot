@@ -149,6 +149,27 @@ t("DIP_BUYS=false turns dip buys off", () => {
   assert.equal(checkTriggers(buildSnapshot("X", dipUp), null, { ...cfg, dipBuys: false }).kind, "none");
 });
 
+// --- Wallet check (live mode) ---
+import { reconcile } from "../src/reconcile.js";
+t("wallet check: finds coins the bot isn't managing, ignores dust", () => {
+  const r = reconcile([{ coin: "ETH", amount: 0.07, usd: 93 }, { coin: "DOGE", amount: 10, usd: 0.44 }], null, 5, { minUsd: 2, minGasUsd: 1 });
+  assert.deepEqual(r.untracked.map((h) => h.coin), ["ETH"]);
+  assert.equal(r.positionGone, false);
+});
+t("wallet check: spots a position that was sold outside the bot, a short balance, and low gas", () => {
+  const pos = { asset: "SOL", baseAmount: 1.5 };
+  assert.equal(reconcile([], pos, 5, { minUsd: 2, minGasUsd: 1 }).positionGone, true);
+  assert.equal(reconcile([{ coin: "SOL", amount: 1.0, usd: 56 }], pos, 5, { minUsd: 2, minGasUsd: 1 }).positionShort, true);
+  assert.equal(reconcile([{ coin: "SOL", amount: 1.5, usd: 84 }], pos, 0.4, { minUsd: 2, minGasUsd: 1 }).lowGas, true);
+  const ok = reconcile([{ coin: "SOL", amount: 1.5, usd: 84 }], pos, 5, { minUsd: 2, minGasUsd: 1 });
+  assert.equal(ok.positionGone || ok.positionShort || ok.lowGas || ok.untracked.length > 0, false);
+});
+t("adopted positions are protected by stops but never sold on soft signals", () => {
+  const pos = { asset: "ETH", setup: "adopted" as const, entryPrice: 2886, peakPrice: 2886, baseAmount: 0.01, costUsd: 29, openedAt: "" };
+  assert.equal(checkTriggers(buildSnapshot("X", dipUp), pos, cfg).kind, "none");
+  assert.equal(checkTriggers(buildSnapshot("X", dipDown), { ...pos, entryPrice: 2950, peakPrice: 2950 }, cfg).kind, "hard_exit");
+});
+
 t("expensive gas kills small trades on economics", () => {
   assert.equal(checkRisk({ ...prop, gasUsd: 0.9 }, st(), snap, cfg).ok, false);
 });

@@ -41,6 +41,15 @@ Rejected coins are **benched by reason**: honeypots, high taxes and dangerous co
 
 Discovery is **on by default in paper mode and off by default in live mode**. Set `TOKEN_MODE=discover` to use it live.
 
+## Wallet check (live mode)
+
+At startup (once prices are in) and every hour, the bot compares the wallet's real balances with what it remembers:
+
+- **Coins it isn't managing** (worth $2+): you get a Telegram alert. These have no stop loss. Send `/adopt COIN` to have the bot protect one with the normal stop, target and trailing stop from today's price, or sell it in MetaMask.
+- **A position that's gone** (e.g. sold manually in MetaMask): the bot stops tracking it and tells you.
+- **Less of a coin than expected:** it tracks what's really there.
+- **Low gas:** under $1 of BNB triggers a top-up reminder, since stop-loss sells need gas.
+
 ## The switches
 
 | Variable | Values | What it does |
@@ -50,7 +59,7 @@ Discovery is **on by default in paper mode and off by default in live mode**. Se
 | `TOKEN_MODE` | `whitelist` / `discover` | `discover` adds new coins that pass the safety funnel (default in paper mode). |
 | `KILL_SWITCH` | `true` / `false` | Stops all trading at once. |
 
-Telegram commands: `/status`, `/scan` (how close each coin is to a signal), `/discover` (coin discovery watchlist and rejections), `/testbuy COIN` (paper only: runs the full buy cycle without waiting for a signal), `/stop` (pause new buys), `/resume`, `/clearhalt` (after a halt), `/calibration` (is the AI's confidence honest?), `/repin` (accept a new Claude version).
+Telegram commands: `/status`, `/scan` (how close each coin is to a signal), `/discover` (coin discovery watchlist and rejections), `/testbuy COIN` (paper only: runs the full buy cycle without waiting for a signal), `/adopt COIN` (live: manage a coin found in the wallet with the normal stops), `/stop` (pause new buys), `/resume`, `/clearhalt` (after a halt), `/calibration` (is the AI's confidence honest?), `/repin` (accept a new Claude version).
 
 **Two setups:** *Trend* buys breakouts and momentum moves. *Dip* (`DIP_BUYS=true`) buys sharply oversold coins once a candle turns back up, so the bot has something to do in falling markets. Dip positions are managed by stop loss / take profit / trailing stop only. Dip buys are riskier: sometimes the dip keeps dipping.
 
