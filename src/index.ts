@@ -3,7 +3,7 @@
 // One position at a time across all coins (Kiyoro): while holding, the scan for new buys doesn't run.
 import { loadConfig, type Asset } from "./config.js";
 import { fetchCandles, buildSnapshot, type Snapshot } from "./market.js";
-import { checkTriggers, type Trigger } from "./triggers.js";
+import { checkTriggers, nearMiss, type Trigger } from "./triggers.js";
 import { Judge, type Verdict } from "./judge.js";
 import { decide } from "./policy.js";
 import { checkRisk, recordClose } from "./risk.js";
@@ -54,6 +54,16 @@ let aiFailures = 0;
 let tickErrors = 0;
 const lastPrice: Record<string, number> = {};
 let nativeUsd = 0;
+const lastSnaps: Record<string, Snapshot> = {}; // latest snapshot per coin, for /scan and the dashboard
+let lastTickAt = 0;
+let lastTickNote = "not run yet";
+
+function scanRows() {
+  return activeAssets.map((a) => {
+    const snap = lastSnaps[a.name];
+    return { coin: a.name, ...(snap ? nearMiss(snap, cfg) : { missing: true }) };
+  });
+}
 
 const assetByName = (n: string) => cfg.chain.assets[n];
 
@@ -86,6 +96,21 @@ const tg = new Telegram(cfg, async (cmd) => {
       s().pinnedModel = null;
       store.save();
       return "Model pin cleared. The next version that answers becomes the new pin. Send /clearhalt if buying was halted.";
+    case "/scan": {
+      const age = lastTickAt ? Math.round((Date.now() - lastTickAt) / 1000) + "s ago" : "never";
+      const lines = [`Last check: ${age} | ${lastTickNote}`, `Need: breakout on ${cfg.breakoutVolumeMult}x vol, or 15-bar move ≥ shown, EMAs bullish`, ""];
+      for (const r of scanRows() as any[]) {
+        if (r.missing) {
+          lines.push(`${r.coin}: no data`);
+          continue;
+        }
+        const bo = r.pctToBreakout <= 0 ? "ABOVE 20-bar high" : `${r.pctToBreakout}% below high`;
+        lines.push(
+          `${r.result.kind === "entry_candidate" ? "🟢" : "⚪️"} ${r.coin}: ${bo}, vol ${r.volume}x | 15m ${r.move15}% (need ${r.move15Need}%) | EMAs ${r.emas}${r.chaotic ? " | too volatile" : ""}`,
+        );
+      }
+      return lines.join("\n");
+    }
     case "/calibration":
       return calibrationReport(store.journalPath, store.pricesFile, cfg.calibrationHorizonMin);
     case "/status": {
@@ -105,7 +130,7 @@ const tg = new Telegram(cfg, async (cmd) => {
       ].join("\n");
     }
     default:
-      return "Commands: /status /stop /resume /clearhalt /calibration /repin";
+      return "Commands: /status /scan /stop /resume /clearhalt /calibration /repin";
   }
 });
 
@@ -261,10 +286,18 @@ async function tick() {
     else store.journal({ event: "data_error", feed: feedList[i], error: (r.reason as Error).message });
   });
   if (snapByFeed[cfg.chain.nativeFeedSymbol]) nativeUsd = snapByFeed[cfg.chain.nativeFeedSymbol].price;
-  for (const a of activeAssets) if (snapByFeed[a.feedSymbol]) lastPrice[a.name] = snapByFeed[a.feedSymbol].price;
+  for (const a of activeAssets) {
+    const sn = snapByFeed[a.feedSymbol];
+    if (sn) {
+      lastPrice[a.name] = sn.price;
+      lastSnaps[a.name] = sn;
+    }
+  }
+  lastTickAt = Date.now();
 
   // 2. Holding: manage that one position only
   if (st.position) {
+    lastTickNote = `holding ${st.position.asset}: watching exits only`;
     const asset = assetByName(st.position.asset);
     const snap = snapByFeed[asset.feedSymbol];
     if (!snap) {
@@ -302,7 +335,11 @@ async function tick() {
   }
   clearDataHalt();
   store.mark(lastPrice);
-  if (st.paused || st.haltedReason) return;
+  if (st.paused || st.haltedReason) {
+    lastTickNote = st.haltedReason ? `NOT scanning for buys: halted (${st.haltedReason})` : "NOT scanning for buys: paused (/resume)";
+    return;
+  }
+  lastTickNote = "scanning for buys";
 
   const candidates: { asset: Asset; snap: Snapshot; trigger: Trigger; score: number }[] = [];
   for (const asset of available) {
@@ -342,6 +379,7 @@ async function main() {
     prices: () => lastPrice,
     coins: () => activeAssets.map((a) => a.name),
     cash: async () => (await exec.balances(s(), activeAssets[0])).quote,
+    scan: () => ({ rows: scanRows(), lastTickAt, note: lastTickNote }),
   });
   await tg.send(`⏳ Starting up (${cfg.mode}, ${cfg.chain.name}). Checking coins on-chain...`);
 

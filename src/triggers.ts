@@ -40,3 +40,21 @@ export function checkTriggers(snap: Snapshot, position: Position | null, cfg: Co
 
   return { kind: "none", reason: "no entry signal" };
 }
+
+// Scanner view: how close each coin is to an entry signal (for /scan and the dashboard)
+export function nearMiss(snap: Snapshot, cfg: Config) {
+  const momentumNeed = Math.max(cfg.momentumMinPct, cfg.momentumAtrMult * snap.atr_14_pct);
+  return {
+    price: snap.price,
+    pctToBreakout: +(((snap.high_20bar - snap.price) / snap.price) * 100).toFixed(3), // <= 0 means above the 20-bar high
+    volume: snap.volume_vs_20bar_avg,
+    volumeNeed: cfg.breakoutVolumeMult,
+    move15: snap.return_15bars_pct,
+    move15Need: +momentumNeed.toFixed(3),
+    emas: snap.ema_stack,
+    rsi: snap.rsi_14,
+    chaotic: snap.atr_percentile_before_bar >= 90,
+    dataAgeSec: snap.data_age_sec,
+    result: checkTriggers(snap, null, cfg),
+  };
+}
