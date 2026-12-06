@@ -393,7 +393,7 @@ export async function simulate(
     const free = cash - (equityNow * cfg.cashReservePct) / 100;
     const size = Math.min(cfg.maxTradeUsd, free, opts.sizePct ? (equityNow * opts.sizePct) / 100 : equityNow / maxPositions);
     if (size < Math.max(5, cfg.minTradeUsd)) continue;
-    const levels = exitLevels(cfg, best.snap);
+    const levels = exitLevels(cfg, best.snap, best.setup);
     const side = sideOf(best.coin), gas = costFor(best.coin).gasUsd;
     const costPct = side * 2 * 100 + ((gas * 2) / size) * 100;
     if (costPct > costReferencePct(levels.takeProfitPct) * cfg.maxCostVsTarget) continue;
@@ -553,6 +553,28 @@ export interface ExitStudy {
   suggested: Record<string, string> | null;
 }
 
+export interface DipVariant {
+  name: string;
+  rsiMax: number;
+  dropPct: number;
+  exits: "main" | "bounce" | "quick";
+  tune: Lite;
+  check: Lite;
+  totalPnl: number;
+  trades: number;
+}
+
+export interface DipStudy {
+  variants: DipVariant[];
+  best: DipVariant | null; // best on the tuning period
+  byExit: { label: string; avgTune: number; avgCheck: number }[];
+  byRsi: { label: string; avgTune: number; avgCheck: number }[];
+  current: { tune: Lite; check: Lite }; // the live setup, no dip buys
+  combined: { tune: Lite; check: Lite } | null; // the live setup plus the best dip rule
+  passes: boolean;
+  suggested: Record<string, string> | null;
+}
+
 export interface CoinCost extends BacktestCosts {
   measured: boolean; // from a live on-chain quote, rather than the default assumption
   tradable: boolean; // can the bot actually trade it on its chain
@@ -577,6 +599,7 @@ export interface BacktestReport {
   sizes: SizeRun[]; // the pick over the whole period holding 1, 2 or 3 coins at once
   maxPositions?: number; // the live setting when the lab ran
   exits: ExitStudy | null; // are we selling too early? the pick with different exits, plus re-entry
+  dips: DipStudy | null; // daily dip buys (oversold bounces), alone and added to the live setup
   families: Family[];
   pickByCoin: Record<string, { trades: number; pnlUsd: number }>;
   checks: { label: string; pass: boolean; detail: string; info?: boolean }[];
@@ -906,6 +929,87 @@ export async function runBacktest(
             : null,
     };
   }
+  // Dip-buy study (daily candles, the bot's own coins): buy after a big drop once an up-day appears, aiming for the bounce.
+  // Dips ignore the bear-market switch on purpose. Tested alone, then added on top of the live setup.
+  let dips: DipStudy | null = null;
+  const daySeries = byInterval.get("1d");
+  if (daySeries) {
+    await progress?.("Testing dip buys…");
+    const dser = opts.wide && ownSeries("1d").size ? ownSeries("1d") : daySeries;
+    const exitSets = {
+      main: { dipAtrTargetMult: 0, dipAtrTrailMult: 0, dipAtrTrailStartMult: 0 },
+      bounce: { dipAtrTargetMult: 3, dipAtrTrailMult: 1.5, dipAtrTrailStartMult: 1.5 },
+      quick: { dipAtrTargetMult: 2, dipAtrTrailMult: 1, dipAtrTrailStartMult: 1 },
+    } as const;
+    const exitLabel = { main: "main exits", bounce: "bounce exits (target 3×, trail 1.5×)", quick: "quick exits (target 2×, trail 1×)" };
+    const dipCfg = (rsiMax: number, dropPct: number, ex: keyof typeof exitSets, base: Partial<Config> = { entryStyle: "dip" }): Config => ({
+      ...cfg,
+      candleInterval: "1d",
+      exitMode: "atr",
+      exitConfirmBars: 2,
+      marketFilter: false,
+      sentimentFilter: false,
+      ...base,
+      dipBuys: true,
+      dipRsiMax: rsiMax,
+      dipMinDropPct: dropPct,
+      ...exitSets[ex],
+    });
+    const runD = async (c: Config) => ({
+      tune: lite(await simulate("", dser, c, costFn, startCash, tuneTo, { fromTime: start, toTime: tuneTo, maxPositions: cfg.maxPositions })),
+      check: lite(await simulate("", dser, c, costFn, startCash, tuneTo, { fromTime: tuneTo, toTime: end, maxPositions: cfg.maxPositions })),
+    });
+    const variants: DipVariant[] = [];
+    for (const rsiMax of [25, 30, 35])
+      for (const dropPct of [10, 20])
+        for (const ex of ["main", "bounce", "quick"] as const) {
+          const r = await runD(dipCfg(rsiMax, dropPct, ex));
+          variants.push({
+            name: `RSI ≤ ${rsiMax} after a ${dropPct}%+ drop · ${exitLabel[ex]}`,
+            rsiMax,
+            dropPct,
+            exits: ex,
+            ...r,
+            totalPnl: r.tune.pnlUsd + r.check.pnlUsd,
+            trades: r.tune.trades + r.check.trades,
+          });
+        }
+    const ok = variants.filter((v) => v.tune.trades >= 5);
+    const bestD = ok.length ? ok.reduce((a, b) => (b.tune.pnlUsd > a.tune.pnlUsd ? b : a)) : null;
+    const avgBy = <K extends keyof DipVariant>(k: K, vals: DipVariant[K][], label: (v: DipVariant[K]) => string) =>
+      vals.map((val) => {
+        const xs = variants.filter((v) => v[k] === val);
+        return { label: label(val), avgTune: mean(xs.map((v) => v.tune.pnlUsd)), avgCheck: mean(xs.map((v) => v.check.pnlUsd)) };
+      });
+    // The live setup as it is (no dips), and with the best dip rule added on top
+    const liveBase: Partial<Config> = { entryStyle: cfg.entryStyle, regimeFilter: cfg.regimeFilter, sentimentFilter: cfg.sentimentFilter };
+    const current = await runD({ ...dipCfg(30, 10, "main", liveBase), dipBuys: false });
+    const combined = bestD ? await runD(dipCfg(bestD.rsiMax, bestD.dropPct, bestD.exits, liveBase)) : null;
+    const passes =
+      !!bestD && !!combined &&
+      bestD.tune.pnlUsd > 0 && bestD.check.pnlUsd > 0 && bestD.check.trades >= 5 &&
+      combined.tune.pnlUsd > current.tune.pnlUsd && combined.check.pnlUsd > current.check.pnlUsd;
+    dips = {
+      variants,
+      best: bestD,
+      byExit: avgBy("exits", ["main", "bounce", "quick"], (v) => exitLabel[v as keyof typeof exitLabel]),
+      byRsi: avgBy("rsiMax", [25, 30, 35], (v) => `RSI ≤ ${v}`),
+      current,
+      combined,
+      passes,
+      suggested:
+        passes && bestD
+          ? {
+              DIP_BUYS: "true",
+              DIP_RSI_MAX: String(bestD.rsiMax),
+              DIP_MIN_DROP_PCT: String(bestD.dropPct),
+              ...(bestD.exits !== "main"
+                ? { DIP_ATR_TARGET_MULT: String(exitSets[bestD.exits].dipAtrTargetMult), DIP_ATR_TRAIL_MULT: String(exitSets[bestD.exits].dipAtrTrailMult), DIP_ATR_TRAIL_START_MULT: String(exitSets[bestD.exits].dipAtrTrailStartMult) }
+                : {}),
+            }
+          : null,
+    };
+  }
   const differsByOne = (x: Combo) =>
     pick &&
     x !== pick &&
@@ -961,6 +1065,7 @@ export async function runBacktest(
     sizes,
     maxPositions: cfg.maxPositions,
     exits,
+    dips,
     families,
     pickByCoin,
     checks,
@@ -1032,6 +1137,36 @@ export function formatReport(r: BacktestReport): string {
     idle ? `(${idle} combinations made no trades)` : "",
   );
   return lines.filter((l) => l !== "").join("\n").replace(/\nReadiness:/, "\n\nReadiness:").replace(/\nTop 6/, "\n\nTop 6");
+}
+
+export function formatDipStudy(r: BacktestReport): string {
+  const d = r.dips;
+  if (!d) return "";
+  const money = (n: number) => `${n >= 0 ? "+" : "−"}$${Math.abs(n).toFixed(2)}`;
+  const two = (x: { tune: Lite; check: Lite }) => `${money(x.tune.pnlUsd)} tuning, ${money(x.check.pnlUsd)} unseen, ${x.tune.trades + x.check.trades} trades`;
+  const top = [...d.variants].sort((a, b) => b.tune.pnlUsd - a.tune.pnlUsd).slice(0, 5);
+  const winRate = (v: DipVariant) => {
+    const w = v.tune.winRate * v.tune.trades + v.check.winRate * v.check.trades;
+    return v.trades ? Math.round((w / v.trades) * 100) : 0;
+  };
+  return [
+    `📉 Dip-buy study: buying oversold bounces (daily candles, ${r.maxPositions ?? 1} coin${(r.maxPositions ?? 1) > 1 ? "s" : ""} at a time${r.wide ? ", bot's coins only" : ""}, ${d.variants.length} variations, ignores the bear-market switch)`,
+    "",
+    "Dip buys alone, best 5 on the tuning period:",
+    ...top.map((v) => `${v.check.pnlUsd > 0 && v.tune.pnlUsd > 0 ? "🟢" : "🔴"} ${v.name}: ${money(v.tune.pnlUsd)} tuning, ${money(v.check.pnlUsd)} unseen, ${v.trades} trades, ${winRate(v)}% won`),
+    "",
+    "Exits (average, tuning · unseen):",
+    ...d.byExit.map((x) => `• ${x.label}: ${money(x.avgTune)} · ${money(x.avgCheck)}`),
+    "How oversold (average, tuning · unseen):",
+    ...d.byRsi.map((x) => `• ${x.label}: ${money(x.avgTune)} · ${money(x.avgCheck)}`),
+    "",
+    `Your live setup now: ${two(d.current)}`,
+    d.combined && d.best ? `Live setup + best dip rule: ${two(d.combined)}` : "No dip rule had enough trades to add.",
+    "",
+    d.passes && d.suggested
+      ? `→ Dip buys made money in both periods and improve the live setup. To use them, set: ${Object.entries(d.suggested).map(([k, v]) => `${k}=${v}`).join(", ")}`
+      : "→ Dip buys don't pass: they didn't make money in both periods, or didn't improve the live setup. Keep them off.",
+  ].join("\n");
 }
 
 export function formatExitStudy(r: BacktestReport): string {

@@ -5,7 +5,7 @@ process.env.APPROVAL_MODE = "off";
 Object.assign(process.env, { ATR_TARGET_MULT: "4", ATR_TRAIL_MULT: "2", ATR_TRAIL_START_MULT: "3", UNCAPPED_EXITS: "false" });
 import assert from "node:assert/strict";
 import { loadConfig } from "../src/config.js";
-import { runBacktest, formatReport, formatExitStudy, INTERVAL_MS } from "../src/backtest.js";
+import { runBacktest, formatReport, formatExitStudy, formatDipStudy, INTERVAL_MS } from "../src/backtest.js";
 
 const cfg = loadConfig();
 let calls = 0;
@@ -56,6 +56,14 @@ if (r.pick) {
   console.log(`✓ family pick (${fam.name}) and trade sizes: ${r.sizes.map((z) => `${z.label.split(" ")[0]} coins ${z.pnlUsd.toFixed(2)}`).join(", ")}`);
 } else console.log("(no pick on fake data: family/size checks skipped)");
 assert.equal(r.pickTradable, null, "tradable-only result is for wide runs");
+const dp = r.dips!;
+assert.ok(dp, "dip study ran on daily candles");
+assert.equal(dp.variants.length, 18, "3 RSI levels x 2 drop sizes x 3 exit sets");
+assert.ok(dp.variants.every((v) => Number.isFinite(v.tune.pnlUsd) && Number.isFinite(v.check.pnlUsd)));
+if (dp.passes) assert.ok(dp.best!.tune.pnlUsd > 0 && dp.best!.check.pnlUsd > 0 && dp.combined!.check.pnlUsd > dp.current.check.pnlUsd);
+const dipText = formatDipStudy(r);
+assert.ok(dipText.length < 4000, `dip study fits a Telegram message (${dipText.length})`);
+console.log(`✓ dip study: ${dp.variants.length} variations, ${dp.variants.reduce((a, v) => a + v.trades, 0)} dip trades in total, ${dipText.length} chars`);
 const big = await runBacktest(cfg, assets.slice(0, 1), 120, { feePct: 0.1, slippagePct: 0.05, gasUsd: 0.03 }, { capital: 2000, fearGreed });
 assert.equal(big.startCash, 2000);
 console.log("✓ capital option and strategy families");

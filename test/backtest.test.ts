@@ -94,7 +94,7 @@ const conf = await simulate("conf", series, { ...cfg, exitConfirmBars: 2 }, cost
 assert.ok(conf.trades <= r.trades, "confirmed exits should not trade more");
 console.log(`✓ volatility exits run (${atr.trades} trades); confirmed exits trade less (${conf.trades} vs ${r.trades})`);
 // Bear-market switch: no buys unless bitcoin's daily close is above its 50-day average
-const reg = { ...cfg, regimeFilter: true };
+const reg = { ...cfg, regimeFilter: true, dipBuys: false }; // (dip buys ignore the switch on purpose: tested in logic tests)
 const one2 = new Map([["AAA", new SnapshotSeries("AAAUSDT", makeCandles(3, 6000))]]);
 assert.equal((await simulate("noreg", one2, reg, costs, 200, end)).trades, 0, "no daily data -> no buys");
 const daily = (up: boolean) => Array.from({ length: 120 }, (_, k) => ({ openTime: Date.UTC(2026, 5, 1) + k * 86_400_000, open: 1, high: 1, low: 1, close: up ? 100 + k : 300 - k, volume: 1, closeTime: Date.UTC(2026, 5, 1) + k * 86_400_000 + 86_399_999 }));
@@ -123,4 +123,21 @@ for (const t of stops) {
   assert.ok(Math.abs(raw - Math.min(c.open, stopLevel)) < 1e-6, "exactly min(open, stop)");
 }
 console.log(`✓ stop losses fill at the stop level within the candle (${stops.length} checked)`);
+// Daily dip buys: a steady rise, a 30% crash over 12 days, then bounce days. The dip rule must buy the bounce
+// even with the bear-market switch on (no bitcoin data = switch blocks everything else).
+{
+  const day = 86_400_000, t0 = Date.UTC(2025, 0, 1);
+  const closes: number[] = [];
+  for (let i = 0; i < 200; i++) closes.push(100 + i * 0.1 + Math.sin(i / 3)); // calm uptrend
+  for (let i = 0; i < 12; i++) closes.push(closes[closes.length - 1] * 0.97); // crash
+  for (let i = 0; i < 25; i++) closes.push(closes[closes.length - 1] * 1.012); // bounce
+  const candles = closes.map((c, i) => ({ openTime: t0 + i * day, open: i ? closes[i - 1] : c, high: Math.max(c, i ? closes[i - 1] : c) * 1.01, low: Math.min(c, i ? closes[i - 1] : c) * 0.99, close: c, volume: 1000, closeTime: t0 + (i + 1) * day - 1 }));
+  const dipCfg = { ...cfg, candleInterval: "1d", entryStyle: "dip" as const, dipBuys: true, dipRsiMax: 35, dipMinDropPct: 15, regimeFilter: true, sentimentFilter: false, marketFilter: false, exitMode: "atr" as const, minTradeUsd: 20, maxTradeUsd: 1000, maxPositionUsd: 1000 };
+  const dser = new Map([["DIPUSDT", new SnapshotSeries("DIPUSDT", candles as any)]]);
+  const dr = await simulate("dip", dser, dipCfg, costs, 200, t0 + 300 * day);
+  assert.ok(dr.trades >= 1 && dr.list.every((x) => x.setup === "dip"), `dip buys trade in a crash (${dr.trades} trades)`);
+  assert.equal((await simulate("nodip", dser, { ...dipCfg, dipBuys: false }, costs, 200, t0 + 300 * day)).trades, 0, "nothing else buys while the switch is on");
+  console.log(`✓ daily dip buys trade the bounce after a crash, despite the bear-market switch (${dr.trades} trade, ${dr.list[0].pnlPct.toFixed(1)}%)`);
+}
+
 console.log("\nBacktest tests passed");

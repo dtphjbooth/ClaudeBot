@@ -15,7 +15,7 @@ import { startDashboard } from "./dashboard.js";
 import { Discovery } from "./discovery.js";
 import { Scout, COIN_NAMES, type CoinRef } from "./scout.js";
 import { reconcile, cashMove, cashGapAfterTrade } from "./reconcile.js";
-import { runBacktest, formatReport, formatExitStudy, type BacktestReport } from "./backtest.js";
+import { runBacktest, formatReport, formatExitStudy, formatDipStudy, type BacktestReport } from "./backtest.js";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -205,6 +205,7 @@ async function startBacktest(days: number, wide: boolean, capital?: number) {
     store.journal({ event: "backtest", days, wide, passed: report.passed, pick: report.pick?.name });
     await tg.send(formatReport(report) + (skipped.length ? `\n\n⚠️ Left out (no working swap route to price them): ${skipped.join(", ")}` : ""));
     if (report.exits) await tg.send(formatExitStudy(report));
+    if (report.dips) await tg.send(formatDipStudy(report));
   } catch (e) {
     await tg.send(`❌ Backtest failed: ${(e as Error).message}`);
   } finally {
@@ -370,7 +371,7 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
       const capArg = parts.find((x) => x.startsWith("capital="));
       const capital = capArg ? Math.min(Math.max(Number(capArg.split("=")[1]) || 0, 50), 1_000_000) : undefined;
       void startBacktest(days, wide, capital || undefined);
-      return `📊 Strategy lab v4 started: ${days} days, $${capital ?? cfg.paperStartUsd} start, ${activeAssets.length} coins${wide ? " + the 30 most traded Binance coins (research)" : ""}. Testing 4-hour and daily candles × trend vs pullback vs both × bear-market switch × sentiment × fixed vs volatility exits × 1 vs ${cfg.maxPositions > 1 ? cfg.maxPositions : 3} coins at once (96 combinations, chosen by family), then the pick holding 1, 2 and 3 coins and with 34 exit/re-entry variations (a second message), with real per-coin costs and a buy-and-hold comparison. Takes several minutes${wide ? " (longer for wide)" : ""}; results will arrive here and on the dashboard.`;
+      return `📊 Strategy lab v4 started: ${days} days, $${capital ?? cfg.paperStartUsd} start, ${activeAssets.length} coins${wide ? " + the 30 most traded Binance coins (research)" : ""}. Testing 4-hour and daily candles × trend vs pullback vs both × bear-market switch × sentiment × fixed vs volatility exits × 1 vs ${cfg.maxPositions > 1 ? cfg.maxPositions : 3} coins at once (96 combinations, chosen by family), then the pick holding 1, 2 and 3 coins and with 34 exit/re-entry variations (a second message), plus 18 daily dip-buy variations (a third message), with real per-coin costs and a buy-and-hold comparison. Takes several minutes${wide ? " (longer for wide)" : ""}; results will arrive here and on the dashboard.`;
     }
     case "/adopt": {
       if (cfg.mode !== "live") return "/adopt is for live mode (paper holdings are always tracked).";
@@ -539,7 +540,7 @@ async function trade(
         trailingStopPct: cfg.discoveryTrailingStopPct,
         trailingStartPct: cfg.discoveryTrailingStartPct,
       }
-    : exitLevels(cfg, snap);
+    : exitLevels(cfg, snap, setup);
   const targetPct = costReferencePct(levels.takeProfitPct);
   // Buys: an equal share of the account (value ÷ MAX_POSITIONS), never touching the USDT reserve
   let amountIn: number;

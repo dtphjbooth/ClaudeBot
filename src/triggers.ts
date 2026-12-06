@@ -37,11 +37,24 @@ export function checkTriggers(snap: Snapshot, position: Position | null, cfg: Co
   }
 
   // Flat: look for a trend starting
+  // Dip: sharply oversold and the latest candle closed up (a first sign of a bounce). Dips are bear-market trades by
+  // nature, so the bear-market switch, the volatility filter and the sentiment filter don't block them
+  // (the optional market filter, MARKET_FILTER, still does).
+  const dip =
+    cfg.dipBuys && opts.allowDip !== false && snap.rsi_14 <= cfg.dipRsiMax && snap.return_15bars_pct <= -cfg.dipMinDropPct && snap.return_1bar_pct > 0;
+  const dipEntry: Trigger = {
+    kind: "entry_candidate",
+    setup: "dip",
+    reason: `DIP: oversold (RSI ${snap.rsi_14}) after a ${snap.return_15bars_pct}% drop, latest candle turned up`,
+  };
   const blocked = entryBlock(snap, cfg);
-  if (blocked) return { kind: "none", reason: blocked };
+  if (blocked) {
+    const marketOk = !cfg.marketFilter || (snap.coin_1h_uptrend === true && snap.btc_1h_uptrend === true);
+    return dip && marketOk ? dipEntry : { kind: "none", reason: blocked };
+  }
 
-  const trendStyle = cfg.entryStyle !== "pullback";
-  const pullbackStyle = cfg.entryStyle !== "trend";
+  const trendStyle = cfg.entryStyle === "trend" || cfg.entryStyle === "both";
+  const pullbackStyle = cfg.entryStyle === "pullback" || cfg.entryStyle === "both";
 
   // Pullback: uptrend on this timeframe, price dipped to the 21-average in the last 3 candles and is bouncing back above it
   const pullback =
@@ -64,15 +77,7 @@ export function checkTriggers(snap: Snapshot, position: Position | null, cfg: Co
     snap.rsi_14 < 75;
   if (momentum) return { kind: "entry_candidate", setup: "trend", reason: "bullish EMA stack with strong 15-bar momentum" };
 
-  // Dip: sharply oversold and the latest candle closed up (a first sign of a bounce)
-  const dip =
-    cfg.dipBuys && opts.allowDip !== false && snap.rsi_14 <= cfg.dipRsiMax && snap.return_15bars_pct <= -cfg.dipMinDropPct && snap.return_1bar_pct > 0;
-  if (dip)
-    return {
-      kind: "entry_candidate",
-      setup: "dip",
-      reason: `DIP: oversold (RSI ${snap.rsi_14}) after a ${snap.return_15bars_pct}% drop, latest candle turned up`,
-    };
+  if (dip) return dipEntry;
 
   return { kind: "none", reason: "no entry signal" };
 }
@@ -127,7 +132,15 @@ export function nearMiss(snap: Snapshot, cfg: Config) {
 }
 
 // Stop, target and trailing levels for a new position, in %. "atr" mode scales them to the coin's volatility.
-export function exitLevels(cfg: Config, snap: Snapshot) {
+export function exitLevels(cfg: Config, snap: Snapshot, setup?: string) {
+  // Dip buys may use their own quicker exits (DIP_ATR_*), falling back to the main ones
+  if (setup === "dip" && (cfg.dipAtrTargetMult > 0 || cfg.dipAtrTrailMult > 0 || cfg.dipAtrTrailStartMult > 0))
+    cfg = {
+      ...cfg,
+      atrTargetMult: cfg.dipAtrTargetMult || cfg.atrTargetMult,
+      atrTrailMult: cfg.dipAtrTrailMult || cfg.atrTrailMult,
+      atrTrailStartMult: cfg.dipAtrTrailStartMult || cfg.atrTrailStartMult,
+    };
   if (cfg.exitMode !== "atr" || !(snap.atr_14_pct > 0)) {
     return { stopLossPct: cfg.stopLossPct, takeProfitPct: cfg.takeProfitPct, trailingStopPct: cfg.trailingStopPct, trailingStartPct: cfg.trailingStartPct };
   }

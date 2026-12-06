@@ -230,7 +230,11 @@ export function loadConfig() {
     // Dip buys: oversold coins that start turning back up (works in falling markets; higher risk)
     dipBuys: bool("DIP_BUYS", false),
     dipRsiMax: num("DIP_RSI_MAX", 30), // RSI at or below this counts as oversold
-    dipMinDropPct: num("DIP_MIN_DROP_PCT", 1.0), // and the coin must have fallen at least this % over 15 bars
+    dipMinDropPct: num("DIP_MIN_DROP_PCT", 1.0), // and the coin must have fallen at least this % over 15 bars (daily: try 10-20)
+    // Dip buys are bounce trades, so they can have their own (quicker) volatility exits. 0 = use the main ATR_* settings.
+    dipAtrTargetMult: num("DIP_ATR_TARGET_MULT", 0),
+    dipAtrTrailMult: num("DIP_ATR_TRAIL_MULT", 0),
+    dipAtrTrailStartMult: num("DIP_ATR_TRAIL_START_MULT", 0),
 
     // Coin discovery (TOKEN_MODE=discover): separate, smaller limits for coins nobody has vetted
     discoveryIntervalMin: num("DISCOVERY_INTERVAL_MIN", 5),
@@ -288,7 +292,7 @@ export function loadConfig() {
     exitConfirmBars: num("EXIT_CONFIRM_BARS", 2),
 
     // Entry style: "trend" = breakouts & momentum (original), "pullback" = buy dips to the 21-average in an uptrend, "both"
-    entryStyle: str("ENTRY_STYLE", "trend") as "trend" | "pullback" | "both",
+    entryStyle: str("ENTRY_STYLE", "trend") as "trend" | "pullback" | "both" | "dip", // "dip" = dip buys only (needs DIP_BUYS=true)
 
     // Sentiment filter: only buy when the Fear & Greed Index is in range and enough of the coins are in uptrends
     sentimentFilter: bool("SENTIMENT_FILTER", false),

@@ -320,4 +320,17 @@ t("scorecard per lane: main coins and each discovery lane counted separately", (
   assert.equal(by["discovery (older)"].trades, 1, "trades from before lanes were recorded");
 });
 
+t("dip buys get through the bear-market switch, volatility and sentiment filters (not the market filter)", () => {
+  const crash = { ...snap, rsi_14: 18, return_15bars_pct: -22, return_1bar_pct: 1.5, ema_stack: "bearish", btc_daily_uptrend: false, atr_percentile_before_bar: 95, fear_greed: 9 } as any;
+  const c = { ...cfg, dipBuys: true, dipRsiMax: 30, dipMinDropPct: 15, regimeFilter: true, sentimentFilter: true, marketFilter: false, entryStyle: "dip" as const };
+  const tr = checkTriggers(crash, null, c);
+  assert.ok(tr.kind === "entry_candidate" && tr.setup === "dip", JSON.stringify(tr));
+  assert.equal(checkTriggers({ ...crash, return_1bar_pct: -1 }, null, c).kind, "none", "waits for an up candle");
+  assert.equal(checkTriggers({ ...crash, return_15bars_pct: -8 }, null, c).kind, "none", "not a big enough drop");
+  assert.equal(checkTriggers(crash, null, { ...c, dipBuys: false }).kind, "none", "off unless DIP_BUYS=true");
+  assert.equal(checkTriggers(crash, null, { ...c, marketFilter: true }).kind, "none", "the market filter still applies");
+  const lv = exitLevels({ ...c, exitMode: "atr", atrTargetMult: 8, atrTrailMult: 3, atrTrailStartMult: 2, dipAtrTargetMult: 3, dipAtrTrailMult: 1.5, dipAtrTrailStartMult: 1.5, uncappedExits: true }, { atr_14_pct: 5 } as any, "dip");
+  assert.deepEqual([lv.takeProfitPct, lv.trailingStopPct, lv.trailingStartPct], [15, 7.5, 7.5], "dip buys use their own quicker exits");
+});
+
 console.log(`\nAll ${passed} tests passed`);
