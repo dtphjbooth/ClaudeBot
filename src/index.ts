@@ -308,14 +308,19 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
         cfg.dipBuys ? `Dip: RSI ≤ ${cfg.dipRsiMax} after a ≥${cfg.dipMinDropPct}% drop, then an up candle` : "Dip buys: off",
         "",
       ];
-      for (const r of scanRows() as any[]) {
+      const rows = scanRows() as any[];
+      if (discovery && rows.length === activeAssets.length) lines.push("(No discovered coins on the watchlist right now: /discover shows why)", "");
+      for (const r of rows) {
         if (r.missing) {
           lines.push(`${r.coin}: no data`);
           continue;
         }
-        const bo = r.pctToBreakout <= 0 ? "ABOVE 20-bar high" : `${r.pctToBreakout}% below high`;
+        // Bars are candles: on daily candles "20 bars" is 20 days. Discovered coins on 1-minute candles say so.
+        const asset = activeAssets.find((x) => x.name === r.coin) ?? discovery?.find(r.coin);
+        const unit = asset?.discovered && !isDailyDiscovered(asset) ? "min" : cfg.candleInterval === "1d" ? "d" : ` × ${cfg.candleInterval}`;
+        const bo = r.pctToBreakout <= 0 ? `ABOVE 20${unit} high` : `${r.pctToBreakout}% below 20${unit} high`;
         lines.push(
-          `${r.result.kind === "entry_candidate" ? "🟢" : "⚪️"} ${r.coin}: ${bo}, vol ${r.volume}x | 15m ${r.move15}% (need ${r.move15Need}%) | EMAs ${r.emas} | RSI ${r.rsi}${r.dipReady ? " | DIP: oversold, waiting for an up candle" : ""}${r.chaotic ? " | too volatile" : ""}`,
+          `${r.result.kind === "entry_candidate" ? "🟢" : "⚪️"} ${asset?.discovered ? (isDailyDiscovered(asset) ? "🔭 " : "🆕 ") : ""}${r.coin}: ${bo}, vol ${r.volume}x | 15${unit} move ${r.move15}% (need ${r.move15Need}%) | EMAs ${r.emas} | RSI ${r.rsi}${r.dipReady ? " | DIP: oversold, waiting for an up candle" : ""}${r.chaotic ? " | too volatile" : ""}`,
         );
       }
       return lines.join("\n");
