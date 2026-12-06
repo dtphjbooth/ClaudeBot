@@ -64,6 +64,7 @@ export class Discovery {
   lastRefreshAt = 0;
   lastRefreshNote = "not run yet";
   private lastGtCall = 0;
+  private lastWideScanAt = 0;
   private scoutLookups = new Map<string, number>(); // symbol -> when it was last looked up
 
   constructor(
@@ -118,11 +119,18 @@ export class Discovery {
     if (Date.now() - this.lastRefreshAt < this.cfg.discoveryIntervalMin * 60_000) return;
     this.lastRefreshAt = Date.now();
     const pools: PoolInfo[] = [];
-    for (const path of [
+    const paths = [
       "/networks/bsc/new_pools?include=base_token,quote_token,dex",
       "/networks/bsc/trending_pools?include=base_token,quote_token,dex",
       "/networks/bsc/pools?include=base_token,quote_token,dex", // top pools: where established coins show up
-    ]) {
+    ];
+    // The top-pools page is mostly coins already on your list, so the trend lane saw almost nothing.
+    // Once an hour, also read the busiest pools by 24h volume, several pages deep, to find established coins outside the list.
+    if (this.cfg.discoveryTrend && Date.now() - this.lastWideScanAt > 60 * 60_000) {
+      this.lastWideScanAt = Date.now();
+      for (let page = 1; page <= 4; page++) paths.push(`/networks/bsc/pools?include=base_token,quote_token,dex&sort=h24_volume_usd_desc&page=${page}`);
+    }
+    for (const path of paths) {
       try {
         const j = await this.gt(path);
         pools.push(...parsePools(j, (a) => this.known(a)));

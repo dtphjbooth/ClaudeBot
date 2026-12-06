@@ -70,6 +70,7 @@ const goplus = (n: number) => {
 };
 (globalThis as any).fetch = async (url: string) => {
   const json = (b: unknown) => ({ ok: true, status: 200, json: async () => b });
+  if (url.includes("geckoterminal") && url.includes("sort=h24_volume_usd_desc")) wideScans++;
   if (url.includes("geckoterminal") && url.includes("/networks/bsc/")) return json(gtPools); // new, trending and top pools
   if (url.includes("geckoterminal") && url.includes("/search/pools")) {
     searched.push(new URL(url).searchParams.get("query")!);
@@ -83,6 +84,7 @@ const goplus = (n: number) => {
   throw new Error("unexpected url " + url);
 };
 const searched: string[] = [];
+let wideScans = 0;
 const fakeExec: any = {
   quote: async (_a: any, side: string, amt: number) =>
     side === "buy"
@@ -104,7 +106,8 @@ assert.equal(big.facts.lane, "trend");
 assert.equal(big.asset.feedSymbol, `gtd:${addr(1014)}`, "trend-lane coins are read on daily candles");
 assert.equal(big.facts.scoutTip, "listed on a major exchange", "the Scout's reason travels with the coin");
 assert.deepEqual(searched.sort(), ["BIGTREND", "NOPE"], "Discovery looked up the Scout's suggestions");
-console.log("✓ trend lane: big established coin on daily candles, found via the Scout's tip");
+assert.equal(wideScans, 4, "busiest pools by 24h volume, 4 pages deep, for the trend lane");
+console.log("✓ trend lane: big established coin on daily candles, found via the Scout's tip and the hourly wide scan");
 assert.equal([...d.watch.values()].find((w) => w.asset.symbol === "SPIKER")!.facts.lane, "mover");
 console.log("✓ SPIKER is in the movers lane, allowed despite issuer upgrade/mint rights (big, widely held)");
 for (const [sym, expect] of [["BABY", /too new/], ["THIN", /liquidity/], ["QUIET", /volume/], ["TRAP", /nobody selling/], ["HONEY", /honeypot/], ["TAXED", /tax too high/], ["WHALE", /one wallet/], ["MINTY", /mint/], ["PUMPED", /too late/], ["SLEEPY", /not moving/], ["SMALLPROXY", /upgradeable/]] as const) {
