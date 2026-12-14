@@ -14,6 +14,7 @@ import { calibrationReport } from "./calibration.js";
 import { startDashboard } from "./dashboard.js";
 import { Discovery } from "./discovery.js";
 import { Scout, COIN_NAMES, type CoinRef } from "./scout.js";
+import { collectWhy, formatWhy } from "./why.js";
 import { reconcile, cashMove, cashGapAfterTrade } from "./reconcile.js";
 import { runBacktest, formatReport, formatExitStudy, formatDipStudy, type BacktestReport } from "./backtest.js";
 import fs from "node:fs";
@@ -335,6 +336,16 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
       pendingTestBuy = coin;
       return `🧪 Test buy of ${coin} queued for the next check (within ${cfg.pollSec}s). Claude will be asked as normal, then the risk checks and your approval run.`;
     }
+    case "/why": {
+      const days = Math.min(30, Math.max(1, Number((arg ?? "").trim()) || 7));
+      const stats = await collectWhy(store.journalPath, days);
+      return formatWhy(stats, {
+        paused: s().paused,
+        halted: s().haltedReason,
+        bearSwitchBlocking: cfg.regimeFilter && lastSentiment.btcDailyUp === false,
+        discoveryOn: !!discovery,
+      });
+    }
     case "/news": {
       if (!scout) return "The Scout is off (SCOUT=false).";
       const b = scout.fresh();
@@ -447,7 +458,7 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
       ].join("\n");
     }
     default:
-      return "Commands: /status /scan /discover /news /backtest DAYS [wide] [capital=N] /testbuy COIN /adopt COIN /deposit N /withdraw N (paper) /stop /resume /clearhalt /calibration /repin";
+      return "Commands: /status /why [DAYS] /scan /discover /news /backtest DAYS [wide] [capital=N] /testbuy COIN /adopt COIN /deposit N /withdraw N (paper) /stop /resume /clearhalt /calibration /repin";
   }
 });
 
