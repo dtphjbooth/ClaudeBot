@@ -15,6 +15,8 @@ export interface LiveView {
   discovery: () => any;
   scout: () => any;
   backtest: () => any;
+  stockJournal?: () => any[] | null; // the stock desk's Trade Journal (null if the desk is off)
+  stockCsv?: () => string | null;
 }
 
 function safeEqual(a: string, b: string) {
@@ -50,6 +52,28 @@ export function startDashboard(cfg: Config, store: Store, live: LiveView) {
         res.writeHead(500, { "content-type": "application/json", ...sec });
         res.end(JSON.stringify({ error: (e as Error).message }));
       }
+      return;
+    }
+    // The stock desk's Trade Journal (Roan's columns), as a page and as a CSV to open in a spreadsheet
+    if (req.url === "/stocks.csv") {
+      const csv = live.stockCsv?.();
+      res.writeHead(csv ? 200 : 404, { "content-type": "text/csv; charset=utf-8", "content-disposition": 'attachment; filename="trade-journal.csv"', ...sec });
+      res.end(csv ?? "stock desk off");
+      return;
+    }
+    if (req.url === "/stocks") {
+      const rows = live.stockJournal?.();
+      const esc = (v: unknown) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+      const cols = ["TIME", "BOT", "TICKER", "IDEA", "SCORE", "ENTRY", "STOP", "TARGET", "SIZE", "RISK CHECK", "STATUS", "RESULT", "LESSON"];
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", ...sec });
+      res.end(
+        `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Stock desk journal</title>` +
+          `<style>body{font:13px system-ui;margin:12px;background:#0f1115;color:#e6e6e6}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #2a2f3a;padding:6px;text-align:left;vertical-align:top}th{position:sticky;top:0;background:#161a22}a{color:#8ab4ff}</style>` +
+          `<h2>📈 Stock desk · Trade Journal</h2><p><a href="/">← crypto dashboard</a> · <a href="/stocks.csv">download CSV</a></p>` +
+          (rows
+            ? `<div style="overflow-x:auto"><table><tr>${cols.map((c) => `<th>${c}</th>`).join("")}</tr>${[...rows].reverse().slice(0, 400).map((r) => `<tr>${cols.map((c) => `<td>${esc(c === "TIME" ? String(r[c]).slice(0, 16).replace("T", " ") : r[c])}</td>`).join("")}</tr>`).join("")}</table></div>`
+            : "<p>The stock desk is off: add ALPACA_KEY_ID and ALPACA_SECRET.</p>"),
+      );
       return;
     }
     if (req.url === "/" || req.url?.startsWith("/?")) {

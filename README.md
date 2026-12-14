@@ -149,3 +149,28 @@ npm run calibration    # calibration report from DATA_DIR
 
 ## Not financial advice
 This is software that can lose money quickly. Only fund the bot wallet with what you can afford to lose.
+
+## 📈 Stock desk (Roan's build, paper trading on Alpaca)
+
+A separate desk for US stocks and ETFs that follows Roan's article, not the crypto bot's logic. Its rules are in **STOCK_DESK_RULES.md** (Roan's Desk Rules: $10k paper, 1% risk a trade, 2% daily loss, 5 positions, 2-10 day swing trades, never penny stocks, leverage, earnings, Fed or CPI days).
+
+**Turn it on:** create a free Alpaca paper account (Trading API, not Broker API) and add `ALPACA_KEY_ID` and `ALPACA_SECRET` in Railway. The desk can only reach Alpaca's **paper** trading address. Optional: reset the Alpaca paper balance to $10,000 to match the rules, and add a free `ALPHAVANTAGE_KEY` as a second source of earnings dates.
+
+**Six agents, one job each.** Every idea moves Scout → Chart Analyst → Strategist → Risk Officer → Trader and can't skip a step (enforced in code).
+
+| Agent | What it does | Who does the work |
+|---|---|---|
+| Scout | News (Alpaca/Benzinga), top movers and most-active stocks; top 5 findings as TICKER, WHAT HAPPENED, SOURCE, TIMESTAMP, WHY IT MATTERS; "no signal" if nothing | Claude (Haiku), every source checked by code |
+| Chart Analyst | Daily and 4-hour trend, support/resistance, RSI, 50/200-day averages, volume vs 20-day average, the Desk Signal; scores 1-10, passes 7+ | Indicators in code, score by Claude (Sonnet) |
+| Strategist | Entry at the breakout level, stop (ATR multiple), target (reward:risk), size from the 1% rule; backtests the same rules on 3+ years with fees and slippage; rejects < 30 trades, a losing latest year, or one-setting wonders | Claude picks the stop/target from a fixed menu; code backtests |
+| Risk Officer | Final veto: 1% per trade, total exposure, cash (no leverage), 5 positions, 2% daily loss, correlation (two similar bets count as one), earnings in the hold, Fed/CPI on the entry day or the next; stamps APPROVED with the time; 4:15 PM review of every stop | Code only: a prompt is a rule, code is a wall |
+| Trader | Every 15 min: when an APPROVED plan's Desk Signal prints BUY, a limit order with the stop and target attached on fill; never chases > 0.5%; never changes a plan | Code |
+| Chief of Staff | Runs the schedule, morning brief 7:30 AM ET, close report 4:30 PM ET, Sunday 6 PM review (paper vs backtest; pauses a drifting strategy), kill switch | Code + Claude (Haiku) for the writing |
+
+**Kill switch** (cancels every order, closes every position, pauses the Trader, messages you): 2% daily loss, 3 losing trades in a row, prices not updating, a fill more than 0.5% from plan, or anything trying to skip the route.
+
+**Commands:** `/stocks` (status) · `/stockjournal` · `/stockscan` (run the Scout now) · `/stocklab [YEARS]` (the Desk Signal plan on the whole watchlist, every stop/target setting, Roan's gates, vs holding SPY) · `/stockpause` · `/stockresume` · `/stockclear` (after a kill switch). The full **Trade Journal** (Roan's columns) is on the dashboard at `/stocks`, with a CSV download.
+
+**Desk Signal** (Roan's indicator) is computed in code; `pine/desk-signal.pine` is the same indicator for a TradingView chart if you want to look at it.
+
+**Honest limits:** paper accounts get IEX data (one exchange), so volume is partial; Fed and CPI dates are built in through 2027; earnings dates come from Nasdaq's public calendar (if it can't be reached, stocks are refused rather than guessed: ETFs still trade); the backtest uses daily bars, so the breakout is assumed to fill at the level unless the stock opens more than 0.5% above it.

@@ -15,6 +15,12 @@ import { startDashboard } from "./dashboard.js";
 import { Discovery } from "./discovery.js";
 import { Scout, COIN_NAMES, type CoinRef } from "./scout.js";
 import { collectWhy, formatWhy } from "./why.js";
+import { loadStockConfig } from "./stocks/config.js";
+import { Alpaca } from "./stocks/alpaca.js";
+import { DeskAI } from "./stocks/agents.js";
+import { DeskStore } from "./stocks/journal.js";
+import { Earnings } from "./stocks/events.js";
+import { StockDesk } from "./stocks/desk.js";
 import { reconcile, cashMove, cashGapAfterTrade } from "./reconcile.js";
 import { runBacktest, formatReport, formatExitStudy, formatDipStudy, type BacktestReport } from "./backtest.js";
 import fs from "node:fs";
@@ -266,6 +272,11 @@ async function halt(reason: string) {
   await tg.send(`🛑 Buying halted: ${reason}.\nProtective sells still run. Send /clearhalt when it's sorted.`);
 }
 
+// THE STOCK DESK (Roan's build): its own agents, rules, schedule and journal; Alpaca paper account. Runs when the
+// ALPACA_KEY_ID and ALPACA_SECRET are set. tg is defined just below; the desk only sends once it has started.
+const stockCfg = loadStockConfig();
+let stockDesk: StockDesk | null = null;
+
 const tg = new Telegram(cfg, async (cmd, arg) => {
   switch (cmd) {
     case "/stop":
@@ -336,6 +347,47 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
       pendingTestBuy = coin;
       return `🧪 Test buy of ${coin} queued for the next check (within ${cfg.pollSec}s). Claude will be asked as normal, then the risk checks and your approval run.`;
     }
+    case "/stocks":
+      return stockDesk ? await stockDesk.status() : "The stock desk is off: add ALPACA_KEY_ID and ALPACA_SECRET in Railway.";
+    case "/stockjournal": {
+      if (!stockDesk) return "The stock desk is off.";
+      const n = Math.min(30, Math.max(1, Number((arg ?? "").trim()) || 12));
+      const rows = stockDesk.store.journal(n);
+      return rows.length
+        ? `📒 Trade Journal (last ${rows.length}; full table on the dashboard at /stocks):\n` + rows.map((r) => `${String(r.TIME).slice(5, 16).replace("T", " ")} ${r.BOT}${r.TICKER ? ` ${r.TICKER}` : ""}: ${String(r.IDEA).slice(0, 220)}`).join("\n")
+        : "The journal is empty so far.";
+    }
+    case "/stockscan":
+      if (!stockDesk) return "The stock desk is off.";
+      void stockDesk.scoutRun().then(() => tg.send(`📈 Scout run done: ${stockDesk!.lastNote}. /stockjournal for details.`)).catch((e) => tg.send(`Scout run failed: ${(e as Error).message}`));
+      return "📈 Scout is sweeping news and movers now; ideas go to the Chart Analyst, Strategist and Risk Officer in turn.";
+    case "/stocklab": {
+      if (!stockDesk) return "The stock desk is off.";
+      const years = Number((arg ?? "").trim()) || stockCfg.backtestYears;
+      void stockDesk.lab(years, (m) => tg.send(m)).then((txt) => tg.send(txt)).catch((e) => tg.send(`Stock lab failed: ${(e as Error).message}`));
+      return `🧪 Stock lab started (${Math.max(3, years)} years). Takes a minute or two.`;
+    }
+    case "/stockpause":
+      if (!stockDesk) return "The stock desk is off.";
+      stockDesk.store.state.paused = true;
+      stockDesk.store.save();
+      stockDesk.store.write("CHIEF", null, "Trader paused by you");
+      return "⏸ Stock desk Trader paused. The other agents keep researching. /stockresume to restart.";
+    case "/stockresume":
+      if (!stockDesk) return "The stock desk is off.";
+      if (stockDesk.store.state.kill) return `The kill switch is on (${stockDesk.store.state.kill.reason}). Check the account, then send /stockclear.`;
+      stockDesk.store.state.paused = false;
+      stockDesk.store.save();
+      stockDesk.store.write("CHIEF", null, "Trader resumed by you");
+      return "▶️ Stock desk Trader running.";
+    case "/stockclear":
+      if (!stockDesk) return "The stock desk is off.";
+      stockDesk.store.state.kill = null;
+      stockDesk.store.state.paused = false;
+      stockDesk.store.state.losingStreak = 0;
+      stockDesk.store.save();
+      stockDesk.store.write("CHIEF", null, "Kill switch cleared by you");
+      return "✅ Stock desk kill switch cleared, Trader running.";
     case "/why": {
       const days = Math.min(30, Math.max(1, Number((arg ?? "").trim()) || 7));
       const stats = await collectWhy(store.journalPath, days);
@@ -458,7 +510,7 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
       ].join("\n");
     }
     default:
-      return "Commands: /status /why [DAYS] /scan /discover /news /backtest DAYS [wide] [capital=N] /testbuy COIN /adopt COIN /deposit N /withdraw N (paper) /stop /resume /clearhalt /calibration /repin";
+      return "Commands: /status /why [DAYS] /scan /discover /news /backtest DAYS [wide] [capital=N] /testbuy COIN /adopt COIN /deposit N /withdraw N (paper) /stop /resume /clearhalt /calibration /repin\nStock desk: /stocks /stockjournal /stockscan /stocklab [YEARS] /stockpause /stockresume /stockclear";
   }
 });
 
@@ -997,6 +1049,17 @@ async function main() {
   if (cfg.mode === "live") console.log(`Bot wallet: ${exec.address}`);
   tg.startPolling();
   scout?.start(); // the Scout runs on its own timer, separate from the trading loop
+  if (stockCfg.on) {
+    stockDesk = new StockDesk(
+      stockCfg,
+      new Alpaca(stockCfg.keyId, stockCfg.secret),
+      new DeskAI(stockCfg.anthropicApiKey, stockCfg.model, stockCfg.fastModel),
+      new DeskStore(cfg.dataDir),
+      new Earnings(stockCfg.alphaVantageKey),
+      (t) => tg.send(t),
+    );
+    stockDesk.start(); // its own schedule (New York time), separate from the crypto loop
+  }
   startDashboard(cfg, store, {
     prices: () => lastPrice,
     coins: () => activeAssets.map((a) => a.name),
@@ -1012,6 +1075,8 @@ async function main() {
             headlines: scout.headlines.slice(0, 8).map((h) => ({ title: h.title, source: h.source, time: h.time })),
           }
         : { on: false },
+    stockJournal: () => (stockDesk ? stockDesk.store.journal(2000) : null),
+    stockCsv: () => (stockDesk ? stockDesk.store.journalCsv() : null),
     backtest: () => {
       const r = lastBacktest();
       return { running: backtestRunning, report: r };
@@ -1046,7 +1111,7 @@ async function main() {
   if (!activeAssets.length) throw new Error("No coins passed the on-chain token check");
 
   await tg.send(
-    `🤖 Bot started (${cfg.mode}, ${cfg.chain.name}, approval ${cfg.approvalMode}).\nCoins: ${activeAssets.map((a) => a.name).join(", ")}${discovery ? "\n🔎 Coin discovery ON (/discover)" : ""}\nSend /status any time.`,
+    `🤖 Bot started (${cfg.mode}, ${cfg.chain.name}, approval ${cfg.approvalMode}).\nCoins: ${activeAssets.map((a) => a.name).join(", ")}${discovery ? "\n🔎 Coin discovery ON (/discover)" : ""}${stockCfg.on ? "\n📈 Stock desk ON (paper, Alpaca): /stocks" : ""}\nSend /status any time.`,
   );
 
   let busy = false;

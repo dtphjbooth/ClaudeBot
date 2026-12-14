@@ -1,0 +1,49 @@
+//@version=6
+// Desk Signal (Roan's trading desk indicator). The stock desk computes exactly the same thing in code
+// (src/stocks/indicators.ts); this file is only for looking at it on a TradingView chart (works on the free plan).
+// Paste into TradingView: Pine Editor → paste → Save → Add to chart.
+indicator("Desk Signal", overlay = true)
+
+// TREND: EMA ribbon of 8, 21, 50 and 200, filled green when all four are stacked bullish and red when stacked bearish
+e8 = ta.ema(close, 8)
+e21 = ta.ema(close, 21)
+e50 = ta.ema(close, 50)
+e200 = ta.ema(close, 200)
+bull = e8 > e21 and e21 > e50 and e50 > e200
+bear = e8 < e21 and e21 < e50 and e50 < e200
+p8 = plot(e8, "EMA 8", color = color.new(color.gray, 40))
+p200 = plot(e200, "EMA 200", color = color.new(color.gray, 40))
+plot(e21, "EMA 21", color = color.new(color.gray, 60))
+plot(e50, "EMA 50", color = color.new(color.gray, 60))
+fill(p8, p200, color = bull ? color.new(color.green, 85) : bear ? color.new(color.red, 85) : na, title = "Ribbon")
+
+// FILTER: no signals when ATR(14) is in its top 10% of the last 100 bars
+a = ta.atr(14)
+chaotic = ta.percentrank(a, 100) >= 90
+
+// SIGNALS: BUY when price closes above the 20-bar high, volume is 1.5x its 20-bar average and RSI(14) is above 50;
+// SELL on the exact opposite. The high, low and average volume are of the 20 bars BEFORE this one.
+hi20 = ta.highest(high, 20)[1]
+lo20 = ta.lowest(low, 20)[1]
+vol20 = ta.sma(volume, 20)[1]
+r = ta.rsi(close, 14)
+buy = not chaotic and close > hi20 and volume >= 1.5 * vol20 and r > 50
+sell = not chaotic and close < lo20 and volume >= 1.5 * vol20 and r < 50
+plotshape(buy, "BUY", shape.labelup, location.belowbar, color.green, text = "BUY", textcolor = color.white)
+plotshape(sell, "SELL", shape.labeldown, location.abovebar, color.red, text = "SELL", textcolor = color.white)
+
+// ZONES: shaded boxes at the last confirmed swing high and swing low (5 bars each side)
+ph = ta.pivothigh(high, 5, 5)
+pl = ta.pivotlow(low, 5, 5)
+var box hiBox = na
+var box loBox = na
+if not na(ph)
+    box.delete(hiBox)
+    hiBox := box.new(bar_index - 5, ph, bar_index + 20, ph * 0.995, bgcolor = color.new(color.red, 85), border_color = na)
+if not na(pl)
+    box.delete(loBox)
+    loBox := box.new(bar_index - 5, pl * 1.005, bar_index + 20, pl, bgcolor = color.new(color.green, 85), border_color = na)
+
+// ALERTS: one for every BUY and SELL
+alertcondition(buy, "Desk Signal BUY", "Desk Signal BUY on {{ticker}} at {{close}}")
+alertcondition(sell, "Desk Signal SELL", "Desk Signal SELL on {{ticker}} at {{close}}")
