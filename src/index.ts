@@ -15,6 +15,8 @@ import { startDashboard } from "./dashboard.js";
 import { Discovery } from "./discovery.js";
 import { Scout, COIN_NAMES, type CoinRef } from "./scout.js";
 import { collectWhy, formatWhy } from "./why.js";
+import { fork } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { loadStockConfig } from "./stocks/config.js";
 import { Alpaca } from "./stocks/alpaca.js";
 import { DeskAI } from "./stocks/agents.js";
@@ -22,7 +24,7 @@ import { DeskStore } from "./stocks/journal.js";
 import { Earnings } from "./stocks/events.js";
 import { StockDesk } from "./stocks/desk.js";
 import { reconcile, cashMove, cashGapAfterTrade } from "./reconcile.js";
-import { runBacktest, formatReport, formatExitStudy, formatDipStudy, type BacktestReport } from "./backtest.js";
+import { formatReport, formatExitStudy, formatDipStudy, type BacktestReport } from "./backtest.js";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -164,6 +166,29 @@ async function reconcileWallet() {
     store.journal({ event: "error", where: "reconcile", error: (e as Error).message });
   }
 }
+// Labs run in their own short-lived process (src/lab-worker.ts): their memory is handed back as soon as they finish
+function runLab<T>(payload: Record<string, unknown>, onProgress?: (m: string) => unknown): Promise<T> {
+  const dev = import.meta.url.endsWith(".ts");
+  const file = fileURLToPath(new URL(dev ? "./lab-worker.ts" : "./lab-worker.js", import.meta.url));
+  const child = fork(file, [], { execArgv: dev ? ["--import", "tsx"] : [], stdio: ["ignore", "inherit", "inherit", "ipc"] });
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    child.on("message", (m: any) => {
+      if (m?.type === "progress") void onProgress?.(m.msg);
+      else if (m?.type === "done") {
+        settled = true;
+        resolve(m.result as T);
+      } else if (m?.type === "error") {
+        settled = true;
+        reject(new Error(m.error));
+      }
+    });
+    child.on("error", (e) => !settled && ((settled = true), reject(e)));
+    child.on("exit", (code) => !settled && ((settled = true), reject(new Error(`the lab process stopped unexpectedly (code ${code})`))));
+    child.send(payload);
+  });
+}
+
 const backtestFile = path.join(cfg.dataDir, "backtest.json");
 const lastBacktest = (): BacktestReport | null => {
   try {
@@ -201,12 +226,15 @@ async function startBacktest(days: number, wide: boolean, capital?: number) {
     } catch {
       /* sentiment combinations will simply never buy */
     }
-    const report = await runBacktest(
-      cfg,
-      labAssets,
-      days,
-      { feePct: cfg.backtestFeePct, slippagePct: cfg.backtestSlippagePct, gasUsd: cfg.backtestGasUsd },
-      { progress: (msg) => console.log("backtest:", msg), measuredCosts, wide, fearGreed, capital },
+    const report = await runLab<BacktestReport>(
+      {
+        kind: "crypto",
+        assets: labAssets,
+        days,
+        costs: { feePct: cfg.backtestFeePct, slippagePct: cfg.backtestSlippagePct, gasUsd: cfg.backtestGasUsd },
+        opts: { measuredCosts, wide, fearGreed, capital },
+      },
+      (msg) => console.log("backtest:", msg),
     );
     fs.writeFileSync(backtestFile, JSON.stringify(report));
     store.journal({ event: "backtest", days, wide, passed: report.passed, pick: report.pick?.name });
@@ -364,7 +392,9 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
     case "/stocklab": {
       if (!stockDesk) return "The stock desk is off.";
       const years = Number((arg ?? "").trim()) || stockCfg.backtestYears;
-      void stockDesk.lab(years, (m) => tg.send(m)).then((txt) => tg.send(txt)).catch((e) => tg.send(`Stock lab failed: ${(e as Error).message}`));
+      void runLab<string>({ kind: "stocklab", years, dataDir: cfg.dataDir }, (m) => tg.send(m))
+        .then((txt) => tg.send(txt))
+        .catch((e) => tg.send(`Stock lab failed: ${(e as Error).message}`));
       return `🧪 Stock lab started (${Math.max(3, years)} years). Takes a minute or two.`;
     }
     case "/stockpause":
@@ -503,6 +533,7 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
         `Bear-market switch: BTC daily ${lastSentiment.btcDailyUp === undefined ? "?" : lastSentiment.btcDailyUp ? "above 50-day avg (buying allowed)" : `below 50-day avg (no buying${discovery && cfg.discoveryIgnoreBearSwitch ? " of main coins; discovery still buys" : ""})`}${cfg.regimeFilter ? "" : " [switch off]"} · candles ${cfg.candleInterval}`,
         `Sentiment: Fear & Greed ${lastSentiment.fearGreed ?? "?"} (alternative.me) · ${lastSentiment.breadthPct ?? "?"}% of coins in 1h uptrends · BTC 1h ${lastSentiment.btcUp === undefined ? "?" : lastSentiment.btcUp ? "up" : "down"}`,
         `Model pin: ${st.pinnedModel ?? "not set yet"}`,
+        `Memory: ${Math.round(process.memoryUsage().rss / 1048576)} MB (what Railway bills; labs run in a separate process)`,
         scout ? `Scout: ${scout.fresh()?.marketMood ?? scout.lastNote} (/news)` : "",
         discovery ? `Discovery slot: ${st.positions.some((p) => p.assetInfo?.discovered) ? "in use" : "free"} · watching ${discovery.watch.size} (${[...discovery.watch.values()].filter((w) => w.facts.lane === "trend").length} trending)` : "",
         storageWarning() ?? "",

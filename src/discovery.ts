@@ -104,6 +104,14 @@ export class Discovery {
     this.watch.delete(addr.toLowerCase());
   }
 
+  // Expired entries are dropped, and the permanent ones capped at the newest 3,000 (thousands of junk tokens a week)
+  pruneBench() {
+    const b = this.store.state.bench;
+    for (const [k, v] of Object.entries(b)) if (v.until !== FOREVER && v.until < Date.now()) delete b[k];
+    const forever = Object.keys(b).filter((k) => b[k].until === FOREVER);
+    for (const k of forever.slice(0, Math.max(0, forever.length - 3000))) delete b[k];
+  }
+
   private benched(addr: string) {
     const e = this.store.state.bench[addr.toLowerCase()];
     if (!e) return false;
@@ -118,6 +126,7 @@ export class Discovery {
   async refresh(nativeUsd: number) {
     if (Date.now() - this.lastRefreshAt < this.cfg.discoveryIntervalMin * 60_000) return;
     this.lastRefreshAt = Date.now();
+    this.pruneBench();
     const pools: PoolInfo[] = [];
     const paths = [
       "/networks/bsc/new_pools?include=base_token,quote_token,dex",

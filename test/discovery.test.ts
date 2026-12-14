@@ -174,3 +174,12 @@ assert.equal(checkTriggers({ ...base }, pos, cfg).kind, "none"); // -3% is insid
 assert.equal(checkTriggers({ ...base, price: 0.955 }, pos, cfg).kind, "hard_exit");
 console.log("✓ discovered positions use their own wider stop (4%) and target (8%)");
 console.log("\nDiscovery tests passed");
+{
+  const b = store.state.bench;
+  for (let k = 0; k < 50; k++) b["0xold" + k] = { until: Date.now() - 1000, reason: "too new" };
+  for (let k = 0; k < 3010; k++) b["0xjunk" + k] = { until: -1, reason: "honeypot" };
+  d.pruneBench();
+  assert.ok(!Object.keys(b).some((k) => k.startsWith("0xold")), "expired entries dropped");
+  assert.ok(Object.values(b).filter((v) => v.until === -1).length <= 3000, "permanent list capped");
+  console.log("✓ the rejected-coin list tidies itself (expired dropped, permanent capped at 3,000)");
+}
