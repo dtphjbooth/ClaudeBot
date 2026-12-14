@@ -365,6 +365,29 @@ export class Discovery {
   factsFor(name: string): TokenFacts | undefined {
     return [...this.watch.values()].find((w) => w.asset.name === name)?.facts;
   }
+
+  // What Claude needs to read a discovered coin's data correctly: how the candles were built and how old the facts are
+  dataNotesFor(name: string): Record<string, unknown> | undefined {
+    const w = [...this.watch.values()].find((x) => x.asset.name === name);
+    if (!w) return undefined;
+    const daily = w.asset.feedSymbol.startsWith("gtd:");
+    const last = (w.candles ?? []).slice(daily ? -20 : -60);
+    const empty = last.filter((c) => c.volume === 0).length;
+    return {
+      candles: daily ? "daily candles from GeckoTerminal (on-chain DEX trades)" : "1-minute candles from GeckoTerminal (on-chain DEX trades)",
+      empty_candles: `${empty} of the last ${last.length} ${daily ? "days" : "minutes"} had no trades; those are filled flat at the previous close with zero volume. Gaps like this are normal for a thinly traded coin and are not a feed error.`,
+      token_facts_measured: `${Math.round((Date.now() - w.addedAt) / 60000)} minutes ago, when the coin joined the watchlist (the candles are newer; differences between them are expected)`,
+      not_available: "no 1-hour trend feed for this coin (coin_1h_uptrend is left out); price comes from the pool, not an exchange ticker",
+    };
+  }
+
+  // Share of the last hour's 1-minute candles with no trades (fast lanes only)
+  emptyMinutesPct(name: string): number | null {
+    const w = [...this.watch.values()].find((x) => x.asset.name === name);
+    if (!w?.candles?.length || w.asset.feedSymbol.startsWith("gtd:")) return null;
+    const last = w.candles.slice(-60);
+    return Math.round((last.filter((c) => c.volume === 0).length / last.length) * 100);
+  }
   remove(name: string, reason: string, hours: number) {
     const w = [...this.watch.values()].find((x) => x.asset.name === name);
     if (w) this.bench(w.asset.address, w.asset.name, reason, hours);

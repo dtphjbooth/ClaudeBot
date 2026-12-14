@@ -720,7 +720,14 @@ async function askJudge(asset: Asset, snap: Snapshot, holding: boolean, reason: 
   const st = s();
   st.lastAiCallAt[asset.name] = Date.now();
   const facts = asset.discovered ? discovery?.factsFor(asset.name) : undefined;
-  const r = await judge.ask(snap, holding, `${asset.name}: ${reason}`, facts as Record<string, unknown> | undefined, scoutContext(asset));
+  const notes = asset.discovered ? discovery?.dataNotesFor(asset.name) : undefined;
+  const r = await judge.ask(
+    snap,
+    holding,
+    `${asset.name}: ${reason}`,
+    facts ? ({ ...facts, data_notes: notes } as Record<string, unknown>) : undefined,
+    scoutContext(asset),
+  );
   if (!r.ok) {
     aiFailures++;
     store.journal({ event: "ai_error", asset: asset.name, error: r.error, malformed: r.malformed, consecutive: aiFailures });
@@ -925,8 +932,16 @@ async function tick() {
         const sn = await getSnapshot(w.asset.feedSymbol, isDailyDiscovered(w.asset) ? 600 : 60);
         sn.btc_1h_uptrend = lastSentiment.btcUp;
         sn.btc_daily_uptrend = lastSentiment.btcDailyUp;
-        sn.coin_1h_uptrend = true; // no 1h feed for discovered coins: the bitcoin check still applies
+        // No 1h feed for discovered coins: leave the field out rather than fill in a made-up value
+        // (the market filter, if you turn it on, then treats it as "no")
+        delete sn.coin_1h_uptrend;
         if (isDailyDiscovered(w.asset)) sn.live_price = undefined; // daily coins: price checks use the candle and the on-chain quote
+        // Too thin to read: most minutes of the last hour had no trades at all
+        const emptyPct = discovery.emptyMinutesPct(w.asset.name);
+        if (emptyPct !== null && emptyPct > cfg.discoveryMaxEmptyMinutesPct) {
+          discovery.remove(w.asset.name, `too few trades: ${emptyPct}% of the last hour's minutes had none`, 2);
+          continue;
+        }
         sn.fear_greed = lastSentiment.fearGreed;
         sn.market_breadth_pct = lastSentiment.breadthPct;
         snapByFeed[w.asset.feedSymbol] = sn;

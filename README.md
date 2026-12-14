@@ -66,7 +66,7 @@ Discovery is **on by default in paper mode and off by default in live mode**. Se
 
 ## Scout (news agent, `SCOUT=true`)
 
-A separate agent with its own timer (every 30 min) and its own Claude call (Haiku by default, about a cent a run). It never trades. It reads CoinDesk, Cointelegraph and Decrypt headlines and writes a brief:
+A separate agent with its own timer (every 30 min) and its own Claude call (Haiku by default, about a cent a run). It never trades. It reads Cointelegraph, Decrypt, CryptoSlate and The Block headlines and writes a brief:
 
 - **market mood** in one line;
 - for each coin the bot trades, holds or watches that's in the news: **news risk** (0–1: hack, exploit, delisting, lawsuit, regulator, insolvency), **sentiment** and a one-line summary;

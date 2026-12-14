@@ -108,6 +108,18 @@ assert.equal(big.facts.scoutTip, "listed on a major exchange", "the Scout's reas
 assert.deepEqual(searched.sort(), ["BIGTREND", "NOPE"], "Discovery looked up the Scout's suggestions");
 assert.equal(wideScans, 4, "busiest pools by 24h volume, 4 pages deep, for the trend lane");
 console.log("✓ trend lane: big established coin on daily candles, found via the Scout's tip and the hourly wide scan");
+{
+  // Thin trading: 40 of the last 60 minutes empty -> 67%, over the 50% limit; Claude is told how gaps are filled
+  const w = [...d.watch.values()].find((x) => x.asset.symbol === "GOOD")!;
+  const t0 = Date.now() - 61 * 60_000;
+  w.candles = Array.from({ length: 60 }, (_, i) => ({ openTime: t0 + i * 60_000, open: 1, high: 1, low: 1, close: 1, volume: i % 3 === 0 ? 50 : 0, closeTime: t0 + i * 60_000 + 59_999 }));
+  assert.equal(d.emptyMinutesPct(w.asset.name), 67);
+  const notes = d.dataNotesFor(w.asset.name)!;
+  assert.match(String(notes.empty_candles), /40 of the last 60 minutes had no trades/);
+  assert.match(String(notes.token_facts_measured), /minutes ago/);
+  assert.equal(d.emptyMinutesPct(big.asset.name), null, "daily coins aren't judged on empty minutes");
+  console.log("✓ thin trading measured (67% empty minutes) and explained to Claude, with the age of the token facts");
+}
 assert.equal([...d.watch.values()].find((w) => w.asset.symbol === "SPIKER")!.facts.lane, "mover");
 console.log("✓ SPIKER is in the movers lane, allowed despite issuer upgrade/mint rights (big, widely held)");
 for (const [sym, expect] of [["BABY", /too new/], ["THIN", /liquidity/], ["QUIET", /volume/], ["TRAP", /nobody selling/], ["HONEY", /honeypot/], ["TAXED", /tax too high/], ["WHALE", /one wallet/], ["MINTY", /mint/], ["PUMPED", /too late/], ["SLEEPY", /not moving/], ["SMALLPROXY", /upgradeable/]] as const) {

@@ -21,6 +21,7 @@ export interface WhyStats {
   asked: number; // buy questions to Claude
   buys: number; // Claude + policy said buy
   holdReasons: Map<string, number>;
+  holdExplained: Map<string, string>; // Claude's own latest explanation for each reason
   aiErrors: number;
   riskBlocks: Map<string, number>;
   skips: Map<string, number>;
@@ -45,6 +46,7 @@ export async function collectWhy(file: string, days: number): Promise<WhyStats> 
     asked: 0,
     buys: 0,
     holdReasons: new Map(),
+    holdExplained: new Map(),
     aiErrors: 0,
     riskBlocks: new Map(),
     skips: new Map(),
@@ -84,7 +86,14 @@ export async function collectWhy(file: string, days: number): Promise<WhyStats> 
         if (e.trigger?.kind !== "entry_candidate") break;
         st.asked++;
         if (e.decision?.action === "buy") st.buys++;
-        else inc(st.holdReasons, reasonKey(e.decision?.why));
+        else {
+          const k = reasonKey(e.decision?.why);
+          inc(st.holdReasons, k);
+          const r = e.verdict?.reasons ?? {};
+          const why = String(e.decision?.why ?? "");
+          const text = /data problem/i.test(why) ? r.data_problem : /rug/i.test(why) ? r.rug_risk : r.action;
+          if (text) st.holdExplained.set(k, `${e.asset}: ${String(text).slice(0, 220)}`);
+        }
         break;
       case "ai_error":
         st.aiErrors++;
@@ -150,7 +159,11 @@ export function formatWhy(s: WhyStats, now: { paused: boolean; halted: string | 
   if (s.halts.length) L.push("Halts:", ...s.halts.slice(-4).map((h) => `  • ${h.time.slice(0, 16).replace("T", " ")}: ${h.reason}`), "");
   L.push(`1. Signals: ${s.signalTicks} times a coin had a buy signal${s.signalCoins.size ? ` (${[...s.signalCoins.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, v]) => `${k} ×${v}`).join(", ")})` : ""}`);
   L.push(`2. Claude asked: ${s.asked} · said buy (after rules): ${s.buys} · AI errors: ${s.aiErrors}`);
-  if (s.holdReasons.size) L.push("   Reasons for no:", ...top(s.holdReasons, 5).map((x) => "  " + x));
+  if (s.holdReasons.size) {
+    L.push("   Reasons for no:", ...top(s.holdReasons, 5).map((x) => "  " + x));
+    const main = [...s.holdReasons.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    if (s.holdExplained.get(main)) L.push(`   Claude's latest explanation: "${s.holdExplained.get(main)}"`);
+  }
   L.push(`3. Blocked by risk checks: ${[...s.riskBlocks.values()].reduce((a, b) => a + b, 0)} · skipped (size/cash/price): ${[...s.skips.values()].reduce((a, b) => a + b, 0)}`);
   if (s.riskBlocks.size) L.push(...top(s.riskBlocks, 4).map((x) => "  " + x));
   if (s.skips.size) L.push(...top(s.skips, 4).map((x) => "  " + x));

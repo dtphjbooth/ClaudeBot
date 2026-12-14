@@ -265,6 +265,8 @@ export function loadConfig() {
     discoveryMaxChecksPerRefresh: num("DISCOVERY_MAX_CHECKS_PER_REFRESH", 4),
     // Discovered coins get their own slot(s), on top of MAX_POSITIONS, so they never block the main strategy
     discoveryMaxPositions: num("DISCOVERY_MAX_POSITIONS", 1),
+    // A 1-minute coin where more than this % of the last hour's minutes had no trades is too thin to read: skip it
+    discoveryMaxEmptyMinutesPct: num("DISCOVERY_MAX_EMPTY_MINUTES_PCT", 50),
     // Discovered coins (trending, new, movers) buy on their own signals even while bitcoin is below its 50-day average.
     // The main coins keep the bear-market switch (REGIME_FILTER), which the lab supports.
     discoveryIgnoreBearSwitch: bool("DISCOVERY_IGNORE_BEAR_SWITCH", true),
@@ -283,7 +285,7 @@ export function loadConfig() {
     scoutModel: str("SCOUT_MODEL", "claude-haiku-5-5"), // cheap and fast: it summarises, it never trades
     scoutFeeds: str(
       "SCOUT_FEEDS",
-      "https://www.coindesk.com/arc/outboundfeeds/rss/,https://cointelegraph.com/rss,https://decrypt.co/feed",
+      "https://cointelegraph.com/rss,https://decrypt.co/feed,https://cryptoslate.com/feed/,https://www.theblock.co/rss.xml", // (CoinDesk blocked Railway)
     ).split(",").map((x) => x.trim()).filter(Boolean),
     scoutMaxNewsRisk: num("SCOUT_MAX_NEWS_RISK", 0.6), // no buying a coin the Scout rates riskier than this
     scoutExitNewsRisk: num("SCOUT_EXIT_NEWS_RISK", 0.8), // a held coin rated this risky gets an exit review by the Analyst
