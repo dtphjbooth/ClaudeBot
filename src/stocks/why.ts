@@ -77,7 +77,8 @@ export function funnel(rows: FunnelRow[], sinceMs: number) {
     }
     if (r.BOT === "SCOUT" && r.TICKER) scoutRuns++;
     if (r.BOT === "TRADER" && /order refused/.test(r.IDEA)) traderNotes++;
-    if (!r.TICKER && /(failed|error|unavailable|KILL SWITCH)/i.test(r.IDEA)) {
+    // Only real failures: "<routine> failed: ...", "error: ...", a source unavailable, the kill switch (not words inside a brief)
+    if (!r.TICKER && /^(\w[\w -]{0,30} failed: |error: |[\w ]{0,30}unavailable: |KILL SWITCH)/.test(r.IDEA)) {
       const k = r.IDEA.replace(/\d[\d.:,%$-]*/g, "#").slice(0, 140);
       errors.set(k, (errors.get(k) ?? 0) + 1);
     }

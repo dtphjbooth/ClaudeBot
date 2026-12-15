@@ -175,16 +175,22 @@ export class StockDesk {
       this.lastNote = "Scout: no signal";
       return;
     }
-    let added = 0;
+    let added = 0, repeats = 0;
+    const turnedDown = s.chartRejectedToday();
     for (const [k, f] of findings.entries()) {
       if (s.active().some((i) => i.ticker === f.ticker)) continue; // already on the desk
+      if (turnedDown.has(f.ticker)) {
+        repeats++; // the Chart Analyst already said no today; the daily chart hasn't changed since
+        continue;
+      }
       const idea = s.newIdea(f.ticker);
       idea.scout = { whatHappened: f.what_happened, source: f.source, timestamp: f.timestamp, whyItMatters: f.why_it_matters, rank: k + 1 };
       s.write("SCOUT", idea, `${f.ticker} | ${f.what_happened} | ${f.source} @ ${f.timestamp} | ${f.why_it_matters} | NEXT: Chart Analyst`);
       added++;
     }
     s.save();
-    this.lastNote = `Scout: ${findings.length} findings, ${added} new to the desk`;
+    if (repeats) s.write("SCOUT", null, `${repeats} finding${repeats === 1 ? "" : "s"} skipped: chart already turned down today`);
+    this.lastNote = `Scout: ${findings.length} findings, ${added} new to the desk${repeats ? `, ${repeats} already turned down today` : ""}`;
     if (added) await this.analystRun(false); // the Chart Analyst reads every ticker the Scout sends
   }
 
@@ -235,9 +241,10 @@ export class StockDesk {
   async screenerScan() {
     const s = this.store;
     const bars = await this.daily(this.cfg.watchlist, 460);
+    const turnedDown = s.chartRejectedToday();
     const hits: { ticker: string; gap: number; line: string }[] = [];
     for (const [ticker, daily] of Object.entries(bars)) {
-      if (daily.length < 230 || s.active().some((i) => i.ticker === ticker)) continue;
+      if (daily.length < 230 || s.active().some((i) => i.ticker === ticker) || turnedDown.has(ticker)) continue;
       const se = buildSeries(daily), i = daily.length - 1, b = daily[i];
       const gap = ((se.high20[i] - b.c) / b.c) * 100;
       if (b.c > se.sma50[i] && b.c > se.sma200[i] && ribbon(se, i) === "bullish" && gap >= -0.5 && gap <= 3)

@@ -138,6 +138,12 @@ export class DeskStore {
     return [cols.join(","), ...this.journal(100_000).map((r) => cols.map((c) => esc(r[c])).join(","))].join("\n");
   }
 
+  // Tickers the Chart Analyst already turned down today. The score uses completed daily bars, so the chart can't
+  // change before tomorrow: re-scoring them every 30 minutes would only repeat the answer (and the API cost).
+  chartRejectedToday(today = new Date().toISOString().slice(0, 10)): Set<string> {
+    return new Set(this.state.ideas.filter((i) => i.status === "rejected" && i.analyst && !i.plan && i.created.slice(0, 10) === today).map((i) => i.ticker));
+  }
+
   active(): Idea[] {
     return this.state.ideas.filter((i) => !["closed", "rejected", "expired"].includes(i.status));
   }

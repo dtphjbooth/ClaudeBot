@@ -316,6 +316,7 @@ await t("/stockwhy funnel: counts how far ideas got and groups why they stopped"
     row("RISK OFFICER", "DDD", "approved", "DDD | APPROVED"),
     row("TRADER", "DDD", "expired", "DDD | the Desk Signal didn't fire before 2026-12-20 | NEXT: none"),
     row("CHIEF", "", "", "trader failed: HTTP 500"),
+    row("CHIEF", "", "", "morning brief: MORNING BRIEF. No errors, nothing failed, kill switch not triggered", ""),
     { TIME: new Date(Date.now() - 10 * DAY).toISOString(), BOT: "CHART ANALYST", TICKER: "OLD", STATUS: "rejected", IDEA: "OLD | score 2/10", ID: "OLD-1" },
   ];
   const f = funnel(rows, Date.now() - 3 * DAY);
@@ -331,6 +332,15 @@ await t("/stockwhy funnel: counts how far ideas got and groups why they stopped"
   assert.ok(whys.includes("Trader: approved, but no Desk Signal BUY before the plan expired"));
   assert.ok(!whys.some((w) => w.includes("2/10")), "old rows are outside the window");
   assert.equal(f.errors.length, 1);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "desk-"));
+  const store = new DeskStore(dir);
+  const a = store.newIdea("META");
+  a.analyst = { score: 5, reasons: [], facts: {} };
+  store.move(a, "rejected", "CHART ANALYST", "META | score 5/10");
+  const b = store.newIdea("GE");
+  store.move(b, "rejected", "CHART ANALYST", "GE | can't read");
+  assert.deepEqual([...store.chartRejectedToday()], ["META"], "only charts actually scored and turned down today are skipped");
+  assert.equal(store.chartRejectedToday("2000-01-01").size, 0);
   assert.equal(stopReason({ TIME: now, BOT: "TRADER", TICKER: "X", STATUS: "returned", IDEA: "" }), "Trader: price ran past the entry (not chasing), sent back to the Strategist");
 });
 
