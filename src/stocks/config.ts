@@ -34,7 +34,7 @@ export function loadStockConfig() {
     maxPositions: num("STOCK_MAX_POSITIONS", 5),
     maxHoldDays: num("STOCK_MAX_HOLD_DAYS", 10), // swing trades, 2 to 10 day holds
     minPrice: num("STOCK_MIN_PRICE", 5), // no penny stocks
-    minAvgDollarVolume: num("STOCK_MIN_DOLLAR_VOLUME", 20_000_000), // Scout ignores illiquid names
+    minAvgDollarVolume: num("STOCK_MIN_DOLLAR_VOLUME", 20_000_000), // Chart Analyst rejects thinner names (scaled to IEX's ~2.5% share of volume on a paper data feed)
     // Chart Analyst
     minScore: num("STOCK_MIN_SCORE", 7),
     // Strategist backtest gates

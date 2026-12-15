@@ -14,8 +14,10 @@ import { Earnings, isEtfName, isLeveragedName, macroEventsOn } from "./events.js
 import { buildSeries, chartFacts, ribbon } from "./indicators.js";
 import type { DeskStore, Idea } from "./journal.js";
 import { riskCheck } from "./risk.js";
+import { funnel } from "./why.js";
 
 const DAY = 86_400_000;
+export const IEX_SHARE = 0.025; // IEX's rough share of US stock volume
 
 // New York time, the desk's clock
 export function nyNow(now = new Date()) {
@@ -208,8 +210,10 @@ export class StockDesk {
       }
       const last = daily.slice(-20);
       const dollarVol = last.reduce((a, b) => a + b.v * b.c, 0) / last.length;
-      if (dollarVol < this.cfg.minAvgDollarVolume) {
-        s.move(idea, "rejected", "CHART ANALYST", `${idea.ticker} | too thinly traded ($${(dollarVol / 1e6).toFixed(1)}M a day on this feed) | NEXT: none`);
+      // IEX is one exchange, about 2.5% of US volume: scale the bar so the same stocks pass as on full-market data
+      const minDollarVol = this.alpaca.feed === "iex" ? this.cfg.minAvgDollarVolume * IEX_SHARE : this.cfg.minAvgDollarVolume;
+      if (dollarVol < minDollarVol) {
+        s.move(idea, "rejected", "CHART ANALYST", `${idea.ticker} | too thinly traded ($${(dollarVol / 1e6).toFixed(1)}M a day on the ${this.alpaca.feed.toUpperCase()} feed, needs $${(minDollarVol / 1e6).toFixed(1)}M) | NEXT: none`);
         continue;
       }
       const story = idea.scout ? `${idea.scout.whatHappened} (${idea.scout.whyItMatters})` : "";
@@ -633,6 +637,62 @@ export class StockDesk {
     ].join("\n").slice(0, 3900);
   }
 
+  // /stockwhy: where ideas stopped on the route, and how close each approved plan is to its Desk Signal
+  async why(days = 3): Promise<string> {
+    const s = this.store;
+    const ny = nyNow();
+    const f = funnel(s.journal(20_000), Date.now() - days * DAY);
+    const c = f.counts;
+    const out: string[] = [
+      `🔎 Stock desk, last ${days} day${days === 1 ? "" : "s"} (${ny.hhmm} ET ${ny.weekday})`,
+      `Trader: ${s.state.kill ? `🛑 KILL SWITCH (${s.state.kill.reason})` : s.state.paused ? "⏸ paused" : "running"}`,
+      `Route: ${c.scouted} ideas → ${c.scored} scored 7+ → ${c.planned} passed the backtest → ${c.approved} approved by Risk → ${c.ordered} ordered → ${c.filled} filled`,
+      `Scout: ${f.scoutFindings} findings sent on, "no signal" ${f.noSignal} times`,
+    ];
+    const ranToday = Object.entries(s.state.ran).filter(([, d]) => d === ny.date).map(([k]) => k.split("@")[0]);
+    const tally = (name: string) => ranToday.filter((x) => x === name).length;
+    out.push(`Ran today (ET): scout ${tally("scout")}, analyst ${tally("analyst")}, trader ${tally("trader")} times${ranToday.length ? "" : " (nothing yet: not a trading day, or before 6:30 AM ET)"}`);
+    if (f.reasons.length) {
+      out.push("", "Where ideas stopped:");
+      for (const r of f.reasons.slice(0, 10)) out.push(`• ${r.why}: ${r.n} (${r.tickers.slice(0, 6).join(", ")}${r.tickers.length > 6 ? "…" : ""})`);
+    }
+    if (f.errors.length) {
+      out.push("", "Problems logged:");
+      for (const e of f.errors.slice(0, 5)) out.push(`• ${e.what} ×${e.n}`);
+    }
+    if (this.earnings.lastError) out.push("", `Earnings calendar: ${this.earnings.lastError.slice(0, 160)} (stocks are refused while dates are unknown; ETFs still trade). Adding ALPHAVANTAGE_KEY in Railway gives a backup.`);
+    // Approved plans: what the Desk Signal still needs
+    const waiting = s.state.ideas.filter((i) => i.status === "approved" && i.plan);
+    if (waiting.length) {
+      out.push("", "Approved, waiting for the Desk Signal:");
+      const elapsed = Math.min(1, Math.max(0.05, (ny.minutes - t(9, 30)) / 390));
+      for (const idea of waiting.slice(0, 8)) {
+        try {
+          const snap = await this.alpaca.snapshot(idea.ticker);
+          const daily = (await this.daily([idea.ticker], 460))[idea.ticker] ?? [];
+          if (!snap.today || daily.length < 230) {
+            out.push(`• ${idea.ticker}: no price data yet`);
+            continue;
+          }
+          const live = [...daily, { ...snap.today, c: snap.price }];
+          const se = buildSeries(live), i = live.length - 1;
+          const pace = snap.today.v / (se.vol20[i] * elapsed);
+          const gap = ((se.high20[i] - snap.price) / snap.price) * 100;
+          const needs = [
+            snap.price > se.high20[i] ? "✓ above 20-day high" : `✗ ${gap.toFixed(1)}% below the 20-day high ${fmt(se.high20[i])}`,
+            pace >= 1.5 ? `✓ volume ${pace.toFixed(1)}×` : `✗ volume ${pace.toFixed(1)}× (needs 1.5×)`,
+            se.rsi14[i] > 50 ? `✓ RSI ${se.rsi14[i].toFixed(0)}` : `✗ RSI ${se.rsi14[i].toFixed(0)} (needs 50+)`,
+            se.atrTop10[i] ? "✗ volatility filter on" : "✓ volatility normal",
+          ];
+          out.push(`• ${idea.ticker} at ${fmt(snap.price)}, entry ${fmt(idea.plan!.entry)}, valid to ${idea.plan!.validUntil}: ${needs.join(", ")}`);
+        } catch (e) {
+          out.push(`• ${idea.ticker}: couldn't check (${(e as Error).message.slice(0, 60)})`);
+        }
+      }
+    } else out.push("", "No approved plans waiting for a signal.");
+    return out.join("\n").slice(0, 3900);
+  }
+
   // ---------- for Telegram ----------
   async status(): Promise<string> {
     const s = this.store;
@@ -649,7 +709,7 @@ export class StockDesk {
       `On the route today: ${s.state.ideas.filter((i) => i.created.slice(0, 10) === new Date().toISOString().slice(0, 10)).length} ideas · rejected ${by("rejected").filter((i) => i.created.slice(0, 10) === new Date().toISOString().slice(0, 10)).length}`,
       `Last: ${this.lastNote} · data feed ${this.alpaca.feed.toUpperCase()}${this.earnings.lastError ? ` · earnings calendar: ${this.earnings.lastError.slice(0, 80)}` : ""}`,
       "",
-      "/stockjournal · /stockscan (run Scout now) · /stocklab · /stockpause · /stockresume",
+      "/stockwhy · /stockjournal · /stockscan (run Scout now) · /stocklab · /stockpause · /stockresume",
     ].join("\n");
   }
 }

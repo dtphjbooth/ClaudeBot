@@ -169,7 +169,7 @@ A separate desk for US stocks and ETFs that follows Roan's article, not the cryp
 
 **Kill switch** (cancels every order, closes every position, pauses the Trader, messages you): 2% daily loss, 3 losing trades in a row, prices not updating, a fill more than 0.5% from plan, or anything trying to skip the route.
 
-**Commands:** `/stocks` (status) · `/stockjournal` · `/stockscan` (run the Scout now) · `/stocklab [YEARS]` (the Desk Signal plan on the whole watchlist, every stop/target setting, Roan's gates, vs holding SPY) · `/stockpause` · `/stockresume` · `/stockclear` (after a kill switch). The full **Trade Journal** (Roan's columns) is on the dashboard at `/stocks`, with a CSV download.
+**Commands:** `/stocks` (status) · `/stockwhy [DAYS]` (where ideas stopped on the route, and what each approved plan still needs for its Desk Signal) · `/stockjournal` · `/stockscan` (run the Scout now) · `/stocklab [YEARS]` (the Desk Signal plan on the whole watchlist, every stop/target setting, Roan's gates, vs holding SPY) · `/stockpause` · `/stockresume` · `/stockclear` (after a kill switch). The full **Trade Journal** (Roan's columns) is on the dashboard at `/stocks`, with a CSV download.
 
 **Desk Signal** (Roan's indicator) is computed in code; `pine/desk-signal.pine` is the same indicator for a TradingView chart if you want to look at it.
 

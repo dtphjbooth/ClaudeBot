@@ -14,6 +14,7 @@ import { DeskStore, type Idea } from "../src/stocks/journal.js";
 import { Earnings, macroEventsOn, isLeveragedName, isEtfName } from "../src/stocks/events.js";
 import { StockDesk, nyNow } from "../src/stocks/desk.js";
 import type { Bar } from "../src/stocks/alpaca.js";
+import { funnel, stopReason } from "../src/stocks/why.js";
 
 const cfg = { ...loadStockConfig(), watchlist: ["AAA", "BBB", "CCC", "SPY"] };
 const DAY = 86_400_000;
@@ -300,6 +301,37 @@ await t("Kill switch on stale prices: SPY not updating during the session", asyn
   await desk.traderRun();
   assert.match(store.state.kill!.reason, /prices stopped updating/);
   assert.deepEqual(calls, ["c", "x"]);
+});
+
+await t("/stockwhy funnel: counts how far ideas got and groups why they stopped", async () => {
+  const now = new Date().toISOString();
+  const row = (BOT: string, TICKER: string, STATUS: string, IDEA: string, ID = `${TICKER}-1`) => ({ TIME: now, BOT, TICKER, STATUS, IDEA, ID });
+  const rows = [
+    row("SCOUT", "", "", "no signal", ""),
+    row("SCOUT", "AAA", "scouted", "AAA | news"),
+    row("CHART ANALYST", "AAA", "rejected", "AAA | score 5/10: weak / x / y | NEXT: none"),
+    row("CHART ANALYST", "BBB", "scored", "BBB | score 8/10: a / b / c | NEXT: Strategist"),
+    row("STRATEGIST", "BBB", "rejected", "BBB | plan rejected: works on the latest year | Backtest ... | NEXT: logged"),
+    row("RISK OFFICER", "CCC", "rejected", "CCC | REJECTED: HONESTY: earnings date for CCC unknown (calendar unavailable), can't confirm it's clear | NEXT: none"),
+    row("RISK OFFICER", "DDD", "approved", "DDD | APPROVED"),
+    row("TRADER", "DDD", "expired", "DDD | the Desk Signal didn't fire before 2026-12-20 | NEXT: none"),
+    row("CHIEF", "", "", "trader failed: HTTP 500"),
+    { TIME: new Date(Date.now() - 10 * DAY).toISOString(), BOT: "CHART ANALYST", TICKER: "OLD", STATUS: "rejected", IDEA: "OLD | score 2/10", ID: "OLD-1" },
+  ];
+  const f = funnel(rows, Date.now() - 3 * DAY);
+  assert.equal(f.counts.scored, 3); // BBB, CCC, DDD (AAA scored under 7)
+  assert.equal(f.counts.planned, 2); // CCC (reached Risk) and DDD
+  assert.equal(f.counts.approved, 1);
+  assert.equal(f.counts.ordered, 0);
+  assert.equal(f.noSignal, 1);
+  const whys = f.reasons.map((r) => r.why);
+  assert.ok(whys.includes("Chart Analyst: score 5/10 (needs 7+)"));
+  assert.ok(whys.includes("Strategist backtest: works on the latest year"));
+  assert.ok(whys.includes("Risk Officer: earnings date unknown (calendar unavailable)"));
+  assert.ok(whys.includes("Trader: approved, but no Desk Signal BUY before the plan expired"));
+  assert.ok(!whys.some((w) => w.includes("2/10")), "old rows are outside the window");
+  assert.equal(f.errors.length, 1);
+  assert.equal(stopReason({ TIME: now, BOT: "TRADER", TICKER: "X", STATUS: "returned", IDEA: "" }), "Trader: price ran past the entry (not chasing), sent back to the Strategist");
 });
 
 console.log(`\nAll ${passed} stock desk tests passed`);

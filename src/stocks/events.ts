@@ -43,8 +43,15 @@ export class Earnings {
       }
       try {
         const res = await this.fetchFn(`https://api.nasdaq.com/api/calendar/earnings?date=${d}`, {
-          headers: { "user-agent": "Mozilla/5.0 (compatible; trading-desk/1.0)", accept: "application/json" },
-          signal: AbortSignal.timeout(15_000),
+          // Nasdaq's API refuses or stalls on requests that don't look like a browser
+          headers: {
+            "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+            accept: "application/json, text/plain, */*",
+            "accept-language": "en-US,en;q=0.9",
+            origin: "https://www.nasdaq.com",
+            referer: "https://www.nasdaq.com/",
+          },
+          signal: AbortSignal.timeout(8_000),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const j: any = await res.json();

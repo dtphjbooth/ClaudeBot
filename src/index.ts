@@ -385,6 +385,11 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
         ? `📒 Trade Journal (last ${rows.length}; full table on the dashboard at /stocks):\n` + rows.map((r) => `${String(r.TIME).slice(5, 16).replace("T", " ")} ${r.BOT}${r.TICKER ? ` ${r.TICKER}` : ""}: ${String(r.IDEA).slice(0, 220)}`).join("\n")
         : "The journal is empty so far.";
     }
+    case "/stockwhy": {
+      if (!stockDesk) return "The stock desk is off.";
+      const d = Math.min(30, Math.max(1, Number((arg ?? "").trim()) || 3));
+      return await stockDesk.why(d);
+    }
     case "/stockscan":
       if (!stockDesk) return "The stock desk is off.";
       void stockDesk.scoutRun().then(() => tg.send(`📈 Scout run done: ${stockDesk!.lastNote}. /stockjournal for details.`)).catch((e) => tg.send(`Scout run failed: ${(e as Error).message}`));
@@ -541,7 +546,7 @@ const tg = new Telegram(cfg, async (cmd, arg) => {
       ].join("\n");
     }
     default:
-      return "Commands: /status /why [DAYS] /scan /discover /news /backtest DAYS [wide] [capital=N] /testbuy COIN /adopt COIN /deposit N /withdraw N (paper) /stop /resume /clearhalt /calibration /repin\nStock desk: /stocks /stockjournal /stockscan /stocklab [YEARS] /stockpause /stockresume /stockclear";
+      return "Commands: /status /why [DAYS] /scan /discover /news /backtest DAYS [wide] [capital=N] /testbuy COIN /adopt COIN /deposit N /withdraw N (paper) /stop /resume /clearhalt /calibration /repin\nStock desk: /stocks /stockwhy [DAYS] /stockjournal /stockscan /stocklab [YEARS] /stockpause /stockresume /stockclear";
   }
 });
 
