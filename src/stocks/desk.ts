@@ -121,7 +121,11 @@ export class StockDesk {
 
   // The session's closing time in New York minutes: 4 PM, or 1 PM on early-close days (Christmas Eve, the day after Thanksgiving...)
   async sessionClose(date: string): Promise<number> {
-    await this.tradingDays(date, 1);
+    try {
+      await this.tradingDays(date, 1);
+    } catch {
+      // calendar unreachable: assume a normal 4 PM close (the tick that schedules the trader needs the calendar anyway)
+    }
     return this.calendarCache?.closes[date] ?? t(16);
   }
 
