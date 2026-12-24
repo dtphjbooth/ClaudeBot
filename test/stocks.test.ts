@@ -183,6 +183,13 @@ await t("Schedule (New York time): 6:30 Scout, 7:30 brief, 8:30 Analyst, Trader 
   assert.deepEqual(at(21, 0), ["nightly"]);
   assert.deepEqual(at(12, 0, "Sat", false), []);
   assert.deepEqual(at(18, 0, "Sun", false), ["sunday"]);
+  // Early close (1 PM, e.g. Christmas Eve): no trader runs after the bell (a stale SPY price would trip the kill switch)
+  const early = (h: number, m: number) => StockDesk.due(h * 60 + m, "Thu", true, 13 * 60).map((x) => x.split("@")[0]);
+  assert.ok(early(12, 45).includes("trader"));
+  assert.deepEqual(early(12, 45).filter((x) => x === "timestops"), ["timestops"]);
+  assert.ok(!early(13, 15).includes("trader") && !early(14, 0).includes("trader") && !early(15, 30).includes("scout"));
+  assert.deepEqual(early(13, 15), ["review"]);
+  assert.ok(early(13, 30).includes("report"));
   assert.match(nyNow(new Date("2027-07-01T14:00:00Z")).hhmm, /^10:00$/, "summer time");
   assert.match(nyNow(new Date("2027-01-04T14:00:00Z")).hhmm, /^09:00$/, "winter time");
 });

@@ -36,7 +36,7 @@ const money = (n: number) => `${n >= 0 ? "+" : "−"}$${Math.abs(n).toFixed(2)}`
 
 export class StockDesk {
   private dailyCache = new Map<string, { date: string; bars: Bar[] }>();
-  private calendarCache: { from: string; days: string[] } | null = null;
+  private calendarCache: { from: string; days: string[]; closes: Record<string, number> } | null = null;
   private btCache = new Map<string, BtResult>();
   lastNote = "starting";
   private busy = false;
@@ -58,13 +58,14 @@ export class StockDesk {
   }
 
   // Which routine slots are due now (each runs once a day, and only within 20 minutes of its time)
-  static due(minutes: number, weekday: string, tradingDay: boolean): string[] {
+  // close: the session's closing time (1 PM on early-close days), so nothing trades or checks prices after the bell
+  static due(minutes: number, weekday: string, tradingDay: boolean, close = t(16)): string[] {
     const slots: [string, number][] = [];
     if (tradingDay) {
-      slots.push(["scout", t(6, 30)], ["brief", t(7, 30)], ["analyst", t(8, 30)], ["timestops", t(15, 45)], ["review", t(16, 15)], ["report", t(16, 30)], ["nightly", t(21)]);
-      for (let m = t(9, 30); m <= t(15, 30); m += 30) slots.push(["scout", m]);
-      for (let m = t(9, 30); m <= t(15, 30); m += 60) slots.push(["analyst", m]);
-      for (let m = t(9, 30); m < t(16); m += 15) slots.push(["trader", m]);
+      slots.push(["scout", t(6, 30)], ["brief", t(7, 30)], ["analyst", t(8, 30)], ["timestops", close - 15], ["review", close + 15], ["report", close + 30], ["nightly", t(21)]);
+      for (let m = t(9, 30); m <= close - 30; m += 30) slots.push(["scout", m]);
+      for (let m = t(9, 30); m <= close - 30; m += 60) slots.push(["analyst", m]);
+      for (let m = t(9, 30); m < close; m += 15) slots.push(["trader", m]);
     }
     if (weekday === "Sun") slots.push(["sunday", t(18)]);
     return slots.filter(([, at]) => minutes >= at && minutes < at + 20).map(([name, at]) => `${name}@${at}`);
@@ -76,7 +77,8 @@ export class StockDesk {
     try {
       const ny = nyNow();
       const tradingDay = (await this.tradingDays(ny.date, 1))[0] === ny.date;
-      for (const slot of StockDesk.due(ny.minutes, ny.weekday, tradingDay)) {
+      const close = await this.sessionClose(ny.date);
+      for (const slot of StockDesk.due(ny.minutes, ny.weekday, tradingDay, close)) {
         const key = slot;
         if (this.store.state.ran[key] === ny.date) continue;
         this.store.state.ran[key] = ny.date;
@@ -107,9 +109,26 @@ export class StockDesk {
     if (!this.calendarCache || this.calendarCache.from !== from || this.calendarCache.days.length < n) {
       const to = new Date(Date.parse(from) + Math.max(40, n * 2) * DAY).toISOString().slice(0, 10);
       const cal = await this.alpaca.calendar(from, to);
-      this.calendarCache = { from, days: cal.map((d) => d.date) };
+      const closes: Record<string, number> = {};
+      for (const d of cal) {
+        const [h, m] = String(d.close ?? "16:00").split(":").map(Number);
+        closes[d.date] = Number.isFinite(h) ? h * 60 + (m || 0) : t(16);
+      }
+      this.calendarCache = { from, days: cal.map((d) => d.date), closes };
     }
     return this.calendarCache.days.slice(0, n);
+  }
+
+  // The session's closing time in New York minutes: 4 PM, or 1 PM on early-close days (Christmas Eve, the day after Thanksgiving...)
+  async sessionClose(date: string): Promise<number> {
+    await this.tradingDays(date, 1);
+    return this.calendarCache?.closes[date] ?? t(16);
+  }
+
+  // Share of today's session gone (for the volume pace). Outside the session the snapshot's daily bar is a whole session.
+  private sessionElapsed(minutes: number, close: number): number {
+    if (minutes < t(9, 30) || minutes >= close) return 1;
+    return Math.min(1, Math.max(0.05, (minutes - t(9, 30)) / (close - t(9, 30))));
   }
 
   // Daily bars, cached for the day (years of history for backtests, ~1.3 years for charts)
@@ -403,7 +422,7 @@ export class StockDesk {
     s.state.lastPrices = { symbol: "SPY", time: spy.tradeTime };
     await this.syncOrders();
     if (s.state.paused || s.state.kill) return;
-    const elapsed = Math.min(1, Math.max(0.05, (ny.minutes - t(9, 30)) / 390)); // share of the session gone
+    const elapsed = this.sessionElapsed(ny.minutes, await this.sessionClose(ny.date)); // share of the session gone
     for (const idea of s.state.ideas.filter((i) => i.status === "approved" && i.plan)) {
       const p = idea.plan!;
       if (ny.date > p.validUntil) {
@@ -672,7 +691,10 @@ export class StockDesk {
     const waiting = s.state.ideas.filter((i) => i.status === "approved" && i.plan);
     if (waiting.length) {
       out.push("", "Approved, waiting for the Desk Signal:");
-      const elapsed = Math.min(1, Math.max(0.05, (ny.minutes - t(9, 30)) / 390));
+      const close = await this.sessionClose(ny.date);
+      const open = ny.minutes >= t(9, 30) && ny.minutes < close;
+      if (!open) out.push("(Market closed: volume is the last full session's.)");
+      const elapsed = this.sessionElapsed(ny.minutes, close);
       for (const idea of waiting.slice(0, 8)) {
         try {
           const snap = await this.alpaca.snapshot(idea.ticker);
