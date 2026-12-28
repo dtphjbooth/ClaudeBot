@@ -447,12 +447,14 @@ export class StockDesk {
       }
       if (!signal) continue;
       if (idea.risk?.approved !== true) continue; // only plans stamped APPROVED
-      const limit = Math.min(snap.price, p.entry * (1 + this.cfg.maxChasePct / 100));
+      // Limit at the most the plan allows (entry + 0.5%), not the last trade: on a breakout the price is rising, and a limit
+      // at the last tick is often left behind. The backtest buys at the level or the open, capped the same way.
+      const limit = p.entry * (1 + this.cfg.maxChasePct / 100);
       try {
         const o = await this.alpaca.limitBracketBuy({ symbol: idea.ticker, qty: p.shares, limit, stop: p.stop, target: p.target, clientId: idea.id });
         idea.order = { id: o.id, clientId: idea.id, placedAt: new Date().toISOString(), limit: +limit.toFixed(2) };
         s.move(idea, "ordered", "TRADER", `${idea.ticker} | Desk Signal BUY: limit order ${p.shares} @ ${fmt(limit)}, stop ${fmt(p.stop)} and target ${fmt(p.target)} attached on fill | NEXT: confirm the fill`);
-        await this.notify(`🟢 Stock desk (paper): buying ${p.shares} ${idea.ticker} @ ${fmt(limit)} limit\nStop ${fmt(p.stop)} · target ${fmt(p.target)} · risk ${fmt(p.riskUsd)}\n${idea.analyst?.reasons[0] ?? ""}`);
+        await this.notify(`🟢 Stock desk (paper): order placed for ${p.shares} ${idea.ticker}, limit ${fmt(limit)} (you'll get a message when it fills or expires)\nStop ${fmt(p.stop)} · target ${fmt(p.target)} · risk ${fmt(p.riskUsd)}\n${idea.analyst?.reasons[0] ?? ""}`);
       } catch (e) {
         s.write("TRADER", idea, `${idea.ticker} | order refused: ${(e as Error).message}`);
       }
@@ -497,9 +499,11 @@ export class StockDesk {
         idea.order!.filledAt = o.filled_at ?? new Date().toISOString();
         s.move(idea, "filled", "TRADER", `${idea.ticker} | filled ${o.filled_qty} @ ${fmt(fill)} (planned ${fmt(idea.plan!.entry)}), stop and target live | NEXT: manage`);
         const off = Math.abs(fill - idea.plan!.entry) / idea.plan!.entry * 100;
+        await this.notify(`✅ Stock desk (paper): bought ${o.filled_qty} ${idea.ticker} @ ${fmt(fill)}\nStop ${fmt(idea.plan!.stop)} · target ${fmt(idea.plan!.target)} are live with the broker`);
         if (off > this.cfg.maxFillSlipPct + this.cfg.maxChasePct) await this.killSwitch(`${idea.ticker} filled ${off.toFixed(2)}% away from the planned price`);
       } else if (["canceled", "expired", "rejected", "done_for_day"].includes(o.status)) {
         s.move(idea, "expired", "TRADER", `${idea.ticker} | limit order ${o.status}, not filled | NEXT: none`);
+        await this.notify(`⚪ Stock desk (paper): ${idea.ticker} limit order ${o.status}, not filled (price ran above the limit ${fmt(idea.order!.limit)}). Nothing was bought.`);
       }
     }
     const positions = await this.alpaca.positions();
