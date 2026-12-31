@@ -13,7 +13,7 @@ import { riskCheck, correlation } from "../src/stocks/risk.js";
 import { DeskStore, type Idea } from "../src/stocks/journal.js";
 import { Earnings, macroEventsOn, isLeveragedName, isEtfName } from "../src/stocks/events.js";
 import { StockDesk, nyNow } from "../src/stocks/desk.js";
-import type { Bar } from "../src/stocks/alpaca.js";
+import { Alpaca, type Bar } from "../src/stocks/alpaca.js";
 import { funnel, stopReason } from "../src/stocks/why.js";
 
 const cfg = { ...loadStockConfig(), watchlist: ["AAA", "BBB", "CCC", "SPY"] };
@@ -297,6 +297,60 @@ await t("Trader doesn't chase: price more than 0.5% past the entry sends the pla
   await desk.traderRun();
   assert.equal(idea.status, "returned");
   assert.match(store.journal().slice(-1)[0].IDEA, /not chasing/);
+});
+
+await t("Stops outlive the day: GTC bracket; a missing stop is put back, never doubled; part fills and unfilled entries handled", async () => {
+  // What is actually sent to Alpaca
+  const bodies: any[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (_u: any, init: any) => (bodies.push(JSON.parse(init.body)), new Response(JSON.stringify({ id: "x" }), { status: 200 }))) as any;
+  try {
+    const api = new Alpaca("k", "s");
+    await api.limitBracketBuy({ symbol: "MA", qty: 41, limit: 685.52, stop: 657.99, target: 730.35, clientId: "a" });
+    await api.protect({ symbol: "MA", qty: 41, stop: 657.99, target: 730.35, clientId: "b" });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.equal(bodies[0].time_in_force, "gtc", "a day bracket's stop expires at the first close");
+  assert.deepEqual([bodies[1].order_class, bodies[1].time_in_force, bodies[1].side, bodies[1].stop_loss.stop_price], ["oco", "gtc", "sell", "657.99"]);
+
+  const store = new DeskStore(fs.mkdtempSync(path.join(os.tmpdir(), "desk-")));
+  const plan = { entry: 682.11, stop: 657.99, target: 730.35, shares: 41, riskUsd: 989, stopAtr: 2, targetR: 2, maxHoldDays: 10, rationale: "", backtest: "", expectedR: 0, validUntil: "2099-01-01" };
+  const idea = store.newIdea("MA");
+  Object.assign(idea, { status: "filled", plan, order: { id: "e1", clientId: "c", placedAt: new Date().toISOString(), limit: 685, fillPrice: 684.56, filledAt: new Date().toISOString() } });
+  const calls: string[] = [], sent: string[] = [];
+  let price = 676.52, open: any[] = [], legs: any[] = [{ symbol: "MA", side: "sell", stop_price: "657.99", status: "expired" }], entry: any = null;
+  const fake: any = {
+    async positions() { return [{ symbol: "MA", qty: 41, avg_entry_price: 684.56, current_price: price, unrealized_pl: 0 }]; },
+    async orders() { return open; },
+    async order() { return entry ?? { status: "filled", filled_qty: "41", legs }; },
+    async protect(p: any) { calls.push(`protect ${p.qty} ${p.stop} ${p.target}`); open = [{ symbol: "MA", side: "sell", status: "new", stop_price: null, legs: [{ symbol: "MA", side: "sell", status: "held", stop_price: String(p.stop) }] }]; },
+    async limitSellAll(_s: string, q: number) { calls.push(`sell ${q}`); },
+    async cancel(id: string) { calls.push(`cancel ${id}`); entry = { status: "canceled", filled_qty: "5", filled_avg_price: "100" }; },
+  };
+  const desk = new StockDesk(cfg, fake, {} as any, store, new Earnings("", fetch), async (m) => void sent.push(m));
+  assert.deepEqual((await desk.ensureStops(true)).missing, []);
+  assert.deepEqual(calls, ["protect 41 657.99 730.35"]);
+  await desk.ensureStops(true);
+  assert.equal(calls.length, 1, "a resting stop isn't doubled");
+  open = []; legs = [{ symbol: "MA", side: "sell", stop_price: "657.99", status: "new" }];
+  await desk.ensureStops(true);
+  assert.equal(calls.length, 1, "the entry's own live leg counts");
+  legs = []; price = 650;
+  assert.equal((await desk.ensureStops(false)).missing.length, 1, "through the stop with the market closed: warn");
+  await desk.ensureStops(true);
+  assert.equal(calls[1], "sell 41");
+  open = [{ symbol: "MA", side: "sell", status: "new", stop_price: null, client_order_id: "time-x" }];
+  await desk.ensureStops(true);
+  assert.equal(calls.length, 2, "a working time-stop sell is left alone");
+  // After the close: an entry still working is cancelled; the 5 shares that did fill are kept, at that size
+  const b = store.newIdea("BB");
+  Object.assign(b, { status: "ordered", plan: { ...plan, entry: 100 }, order: { id: "e2", clientId: "d", placedAt: new Date().toISOString(), limit: 100.5 } });
+  entry = { status: "partially_filled", filled_qty: "5" };
+  await (desk as any).cancelUnfilledEntries();
+  assert.ok(calls.includes("cancel e2"));
+  assert.equal(b.status, "filled");
+  assert.equal(b.plan!.shares, 5);
 });
 
 await t("Kill switch on stale prices: SPY not updating during the session", async () => {

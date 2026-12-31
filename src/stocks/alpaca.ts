@@ -157,6 +157,8 @@ export class Alpaca {
   }
 
   // Limit buy at the planned entry. The stop and target are a bracket: Alpaca attaches them the moment it fills.
+  // The stop and target inherit the entry's time in force: with "day" they'd expire at the first close and leave the position
+  // unprotected. So it's good-till-cancelled, and the desk cancels an unfilled entry itself after the close.
   // clientId makes a retry safe: the broker refuses a second order with the same id.
   limitBracketBuy(p: { symbol: string; qty: number; limit: number; stop: number; target: number; clientId: string }): Promise<Order> {
     return this.call(PAPER, "/v2/orders", {
@@ -167,8 +169,25 @@ export class Alpaca {
         side: "buy",
         type: "limit",
         limit_price: p.limit.toFixed(2),
-        time_in_force: "day",
+        time_in_force: "gtc",
         order_class: "bracket",
+        take_profit: { limit_price: p.target.toFixed(2) },
+        stop_loss: { stop_price: p.stop.toFixed(2) },
+        client_order_id: p.clientId,
+      }),
+    });
+  }
+  // Stop and target for shares already held (one cancels the other), good till cancelled
+  protect(p: { symbol: string; qty: number; stop: number; target: number; clientId: string }): Promise<Order> {
+    return this.call(PAPER, "/v2/orders", {
+      method: "POST",
+      body: JSON.stringify({
+        symbol: p.symbol,
+        qty: String(p.qty),
+        side: "sell",
+        type: "limit",
+        time_in_force: "gtc",
+        order_class: "oco",
         take_profit: { limit_price: p.target.toFixed(2) },
         stop_loss: { stop_price: p.stop.toFixed(2) },
         client_order_id: p.clientId,

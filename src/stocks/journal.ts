@@ -54,6 +54,7 @@ export interface DeskState {
   paused: boolean; // Trader paused (by you, the kill switch or the weekly review)
   kill: { reason: string; at: string } | null;
   losingStreak: number;
+  stopAlertOn?: string; // last day the "no stop at the broker" alert went out from a trader run
   ran: Record<string, string>; // routine -> last ET date it ran
   failed: Record<string, string>; // "TICKER|stop|target" -> date: failed ideas aren't retested by accident
   lastPrices: { symbol: string; time: string } | null; // data heartbeat

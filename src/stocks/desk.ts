@@ -36,6 +36,7 @@ const money = (n: number) => `${n >= 0 ? "+" : "−"}$${Math.abs(n).toFixed(2)}`
 
 export class StockDesk {
   private dailyCache = new Map<string, { date: string; bars: Bar[] }>();
+  private stopsChecked = false;
   private calendarCache: { from: string; days: string[]; closes: Record<string, number> } | null = null;
   private btCache = new Map<string, BtResult>();
   lastNote = "starting";
@@ -78,6 +79,12 @@ export class StockDesk {
       const ny = nyNow();
       const tradingDay = (await this.tradingDays(ny.date, 1))[0] === ny.date;
       const close = await this.sessionClose(ny.date);
+      if (!this.stopsChecked && !this.store.state.kill) {
+        // Once after every start: don't wait for the next trader run to find an unprotected position
+        this.stopsChecked = true;
+        const sessionOpen = tradingDay && ny.minutes >= t(9, 30) && ny.minutes < close;
+        await this.ensureStops(sessionOpen).catch((e) => this.store.write("RISK OFFICER", null, `stop check failed: ${(e as Error).message}`));
+      }
       for (const slot of StockDesk.due(ny.minutes, ny.weekday, tradingDay, close)) {
         const key = slot;
         if (this.store.state.ran[key] === ny.date) continue;
@@ -400,20 +407,82 @@ export class StockDesk {
   // 4:15 PM ET: every open position against its stop
   async riskReview() {
     const s = this.store;
+    await this.cancelUnfilledEntries();
+    const { lines, missing } = await this.ensureStops(false);
+    s.write("RISK OFFICER", null, `4:15 review: ${lines.length ? lines.join("; ") : "no open positions"}`);
+    if (missing.length) await this.notify(`⚠️ Stock desk: a position has no stop at the broker.\n${missing.join("\n")}`);
+  }
+
+  // Entries are good-till-cancelled so their stop and target survive the close, but an entry itself is only valid on its day
+  private async cancelUnfilledEntries() {
+    let cancelled = 0;
+    for (const idea of this.store.state.ideas.filter((i) => i.status === "ordered" && i.order)) {
+      const o = await this.alpaca.order(idea.order!.id);
+      if (["filled", "canceled", "expired", "rejected"].includes(o.status)) continue;
+      await this.alpaca.cancel(idea.order!.id).catch(() => {}); // filled in the meantime: syncEntries sees it
+      cancelled++;
+    }
+    if (cancelled) await new Promise((r) => setTimeout(r, 1500)); // give the broker a moment to confirm
+    await this.syncEntries();
+  }
+
+  // Every position must have its stop resting at the broker. Any that's missing is put back at the plan's stop and target;
+  // if the price is already through the stop, the position is sold. missing = positions still unprotected afterwards.
+  async ensureStops(sessionOpen: boolean): Promise<{ lines: string[]; missing: string[] }> {
+    const s = this.store;
     const [positions, open] = await Promise.all([this.alpaca.positions(), this.alpaca.orders("open")]);
-    const lines: string[] = [];
+    const flat = open.flatMap((o) => [o, ...(o.legs ?? [])]);
+    const lines: string[] = [], missing: string[] = [];
+    const dead = ["canceled", "expired", "rejected", "filled", "replaced"];
     for (const p of positions) {
       const idea = s.state.ideas.find((i) => i.ticker === p.symbol && i.status === "filled");
-      const stopOrder = open.find((o) => o.symbol === p.symbol && o.side === "sell" && (o.type === "stop" || o.stop_price));
-      const flatLegs = open.flatMap((o) => o.legs ?? []).find((l) => l.symbol === p.symbol && l.side === "sell" && l.stop_price);
-      const stop = stopOrder?.stop_price ?? flatLegs?.stop_price;
-      if (!stop) {
-        lines.push(`${p.symbol}: NO STOP AT THE BROKER`);
-        s.write("RISK OFFICER", idea ?? null, `${p.symbol} | review: no stop order found at the broker | NEXT: human`);
-      } else lines.push(`${p.symbol}: ${fmt(p.current_price)} vs stop $${(+stop).toFixed(2)} (${(((p.current_price - +stop) / p.current_price) * 100).toFixed(1)}% above)`);
+      const isStop = (o: Order) => o.symbol === p.symbol && o.side === "sell" && !!o.stop_price && !dead.includes(o.status);
+      let stop = flat.find(isStop)?.stop_price;
+      if (!stop && idea?.order) stop = ((await this.alpaca.order(idea.order.id)).legs ?? []).find(isStop)?.stop_price; // the entry's own legs
+      if (stop) {
+        lines.push(`${p.symbol}: ${fmt(p.current_price)} vs stop $${(+stop).toFixed(2)} (${(((p.current_price - +stop) / p.current_price) * 100).toFixed(1)}% above)`);
+        continue;
+      }
+      if (flat.some((o) => o.symbol === p.symbol && o.side === "sell" && o.client_order_id?.startsWith("time-") && !dead.includes(o.status))) {
+        lines.push(`${p.symbol}: time-stop sell is working`);
+        continue;
+      }
+      if (s.state.kill) {
+        lines.push(`${p.symbol}: no stop, kill switch is on (positions were told to close)`);
+        continue;
+      }
+      const fail = (why: string) => {
+        lines.push(`${p.symbol}: NO STOP AT THE BROKER (${why})`);
+        missing.push(`${p.symbol}: ${why}`);
+        s.write("RISK OFFICER", idea ?? null, `${p.symbol} | no stop at the broker: ${why} | NEXT: human`);
+      };
+      if (!idea?.plan) {
+        fail("not opened by this desk, so there's no planned stop to place");
+        continue;
+      }
+      const { stop: st, target } = idea.plan;
+      try {
+        if (p.current_price <= st) {
+          if (!sessionOpen) {
+            fail(`price ${fmt(p.current_price)} is already below the planned stop ${fmt(st)}; the desk sells it when the market opens`);
+            continue;
+          }
+          const limit = p.current_price * 0.995;
+          await this.alpaca.limitSellAll(p.symbol, p.qty, limit, `stop-${idea.id}-${Date.now()}`);
+          lines.push(`${p.symbol}: below its stop, selling`);
+          s.write("RISK OFFICER", idea, `${p.symbol} | stop was missing and price ${fmt(p.current_price)} is below it (${fmt(st)}): limit sell ${p.qty} @ ${fmt(limit)}`);
+          await this.notify(`🔻 Stock desk (paper): ${p.symbol} is below its stop ${fmt(st)}, selling ${p.qty} now`);
+        } else {
+          await this.alpaca.protect({ symbol: p.symbol, qty: p.qty, stop: st, target, clientId: `oco-${idea.id}-${Date.now()}` });
+          lines.push(`${p.symbol}: stop was missing, put back at ${fmt(st)}`);
+          s.write("RISK OFFICER", idea, `${p.symbol} | stop was missing at the broker: stop ${fmt(st)} and target ${fmt(target)} placed again (good till cancelled)`);
+          await this.notify(`🛡 Stock desk (paper): ${p.symbol} had no stop at the broker. Put back: stop ${fmt(st)}, target ${fmt(target)}`);
+        }
+      } catch (e) {
+        fail(`couldn't place it: ${(e as Error).message.slice(0, 120)}`);
+      }
     }
-    s.write("RISK OFFICER", null, `4:15 review: ${lines.length ? lines.join("; ") : "no open positions"}`);
-    if (lines.some((l) => l.includes("NO STOP"))) await this.notify(`⚠️ Stock desk: a position has no stop at the broker.\n${lines.join("\n")}`);
+    return { lines, missing };
   }
 
   // ---------- TRADER ----------
@@ -425,7 +494,13 @@ export class StockDesk {
     if (!spy.tradeTime || Date.now() - Date.parse(spy.tradeTime) > 20 * 60_000) return this.killSwitch(`prices stopped updating (SPY last trade ${spy.tradeTime || "unknown"})`);
     s.state.lastPrices = { symbol: "SPY", time: spy.tradeTime };
     await this.syncOrders();
-    if (s.state.paused || s.state.kill) return;
+    if (s.state.kill) return;
+    const { missing } = await this.ensureStops(true); // also while paused: open positions stay protected
+    if (missing.length && s.state.stopAlertOn !== ny.date) {
+      s.state.stopAlertOn = ny.date; // once a day, not every 15 minutes
+      await this.notify(`⚠️ Stock desk: a position has no stop at the broker.\n${missing.join("\n")}`);
+    }
+    if (s.state.paused) return;
     const elapsed = this.sessionElapsed(ny.minutes, await this.sessionClose(ny.date)); // share of the session gone
     for (const idea of s.state.ideas.filter((i) => i.status === "approved" && i.plan)) {
       const p = idea.plan!;
@@ -489,11 +564,15 @@ export class StockDesk {
   }
 
   // Confirm fills, record exits, watch the kill switch conditions
-  async syncOrders() {
+  private async syncEntries() {
     const s = this.store;
+    const today = nyNow().date;
     for (const idea of s.state.ideas.filter((i) => i.status === "ordered" && i.order)) {
       const o = await this.alpaca.order(idea.order!.id);
-      if (o.status === "filled") {
+      const over = ["canceled", "expired", "rejected", "done_for_day"].includes(o.status);
+      if (o.status === "filled" || (over && +o.filled_qty > 0)) {
+        // (a part-filled entry that was cancelled is a real position too, at the size that filled)
+        if (+o.filled_qty > 0) idea.plan = { ...idea.plan!, riskUsd: (idea.plan!.riskUsd * +o.filled_qty) / idea.plan!.shares, shares: +o.filled_qty };
         const fill = +(o.filled_avg_price ?? 0);
         idea.order!.fillPrice = fill;
         idea.order!.filledAt = o.filled_at ?? new Date().toISOString();
@@ -501,11 +580,18 @@ export class StockDesk {
         const off = Math.abs(fill - idea.plan!.entry) / idea.plan!.entry * 100;
         await this.notify(`✅ Stock desk (paper): bought ${o.filled_qty} ${idea.ticker} @ ${fmt(fill)}\nStop ${fmt(idea.plan!.stop)} · target ${fmt(idea.plan!.target)} are live with the broker`);
         if (off > this.cfg.maxFillSlipPct + this.cfg.maxChasePct) await this.killSwitch(`${idea.ticker} filled ${off.toFixed(2)}% away from the planned price`);
-      } else if (["canceled", "expired", "rejected", "done_for_day"].includes(o.status)) {
+      } else if (over) {
         s.move(idea, "expired", "TRADER", `${idea.ticker} | limit order ${o.status}, not filled | NEXT: none`);
         await this.notify(`⚪ Stock desk (paper): ${idea.ticker} limit order ${o.status}, not filled (price ran above the limit ${fmt(idea.order!.limit)}). Nothing was bought.`);
+      } else if (nyNow(new Date(idea.order!.placedAt)).date < today) {
+        await this.alpaca.cancel(idea.order!.id).catch(() => {}); // left over from an earlier day (the desk was offline at the close)
       }
     }
+  }
+
+  async syncOrders() {
+    const s = this.store;
+    await this.syncEntries();
     const positions = await this.alpaca.positions();
     for (const idea of s.state.ideas.filter((i) => i.status === "filled")) {
       if (positions.some((p) => p.symbol === idea.ticker)) continue;
@@ -515,7 +601,7 @@ export class StockDesk {
       const exit = legs.sort((a, b) => String(b.filled_at).localeCompare(String(a.filled_at)))[0];
       const px = exit ? +(exit.filled_avg_price ?? 0) : NaN;
       const pnl = Number.isFinite(px) ? (px - (idea.order?.fillPrice ?? idea.plan!.entry)) * idea.plan!.shares : 0;
-      const reason = !exit ? "closed (exit not found)" : exit.stop_price ? "stop" : exit.client_order_id?.startsWith("time-") ? "time stop" : "target";
+      const reason = !exit ? "closed (exit not found)" : exit.stop_price || exit.client_order_id?.startsWith("stop-") ? "stop" : exit.client_order_id?.startsWith("time-") ? "time stop" : "target";
       idea.result = { exitPrice: px, exitAt: exit?.filled_at ?? new Date().toISOString(), pnlUsd: pnl, reason };
       s.state.losingStreak = pnl < 0 ? s.state.losingStreak + 1 : 0;
       s.move(idea, "closed", "TRADER", `${idea.ticker} | closed at ${Number.isFinite(px) ? fmt(px) : "?"} (${reason})`, `${money(pnl)} (${reason})`, pnl < 0 ? "loss: review in the Sunday desk review" : undefined);
@@ -582,6 +668,10 @@ export class StockDesk {
       journal_today: rows.slice(-40).map((r) => `${r.BOT}: ${r.TICKER} ${String(r.IDEA).slice(0, 160)}`),
       paused: s.state.paused,
       kill: s.state.kill,
+      stage: "PAPER. The desk trades by itself: approved plans need nothing from the human, they wait for the Desk Signal BUY at the entry. The human approval gate only exists later, when live.",
+      stops_at_broker: (await this.ensureStops(false).catch(() => ({ lines: ["couldn't check"] }))).lines,
+      filled_today: s.state.ideas.filter((i) => i.order?.filledAt && nyNow(new Date(i.order.filledAt)).date === today).map((i) => ({ ticker: i.ticker, shares: i.plan?.shares, price: i.order!.fillPrice })),
+      closed_today: s.state.ideas.filter((i) => i.result && nyNow(new Date(i.result.exitAt)).date === today).map((i) => ({ ticker: i.ticker, ...i.result })),
     };
     const text = await this.ai.brief(kind, facts);
     s.write("CHIEF", null, `${kind}: ${text.slice(0, 300)}`);
